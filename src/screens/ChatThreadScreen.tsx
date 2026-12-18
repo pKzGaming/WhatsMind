@@ -29,7 +29,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AUDIO_DOCUMENT_TYPES, discardCachedAudio, toUploadPart } from '../audio';
-import { buildChatRequest, completeChat, extractProfileMemories, mergeEntries, summarizeConversation } from '../chatApi';
+import { buildChatRequest, completeChat, extractProfileMemories, mergeEntries, summarizeConversation, summarizeWhatsAppExport } from '../chatApi';
 import { Avatar } from '../components/Avatar';
 import { AvatarPreview } from '../components/AvatarPreview';
 import { ChatFormDialog } from '../components/ChatDialogs';
@@ -52,6 +52,15 @@ import {
 import { spacing, useColors, type Palette } from '../theme';
 import { transcribeForDisplay } from '../speech';
 import {
+  applyAudioTranscripts,
+  contextWithSummary,
+  discardExportFiles,
+  formatVisibleHistory,
+  historyForModel,
+  isWhatsAppExport,
+  readWhatsAppExport,
+} from '../whatsappImport';
+import {
   type AvatarChoice,
   type BackgroundId,
   type ChatMessage,
@@ -67,6 +76,7 @@ type Props = {
   draftText?: string;
   draftImage?: string | null;
   draftAudio?: LocalAudio[] | null;
+  importSource?: { uri: string; name: string } | null;
   onBack: () => void;
   onOpenBackups: () => void;
   onMissing: () => void;
@@ -101,13 +111,15 @@ type Fallback =
   | { kind: 'mic'; uri: string; detail: string }
   | { kind: 'compress'; detail: string; backedUp: boolean }
   | { kind: 'remember'; detail: string }
-  | { kind: 'regenerate'; message: ChatMessage; detail: string };
+  | { kind: 'regenerate'; message: ChatMessage; detail: string }
+  | { kind: 'import'; detail: string };
 
 export function ChatThreadScreen({
   chatId,
   draftText,
   draftImage,
   draftAudio,
+  importSource,
   onBack,
   onOpenBackups,
   onMissing,
@@ -137,6 +149,7 @@ export function ChatThreadScreen({
   const [transcribing, setTranscribing] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [remembering, setRemembering] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [fallback, setFallback] = useState<Fallback | null>(null);
@@ -145,6 +158,7 @@ export function ChatThreadScreen({
   const keptImages = useRef(new Set<string>());
   const recordingRef = useRef(false);
   const onMissingRef = useRef(onMissing);
+  const importStarted = useRef(false);
   attachmentRef.current = attachment;
   recordingRef.current = recording;
   onMissingRef.current = onMissing;
@@ -206,6 +220,144 @@ export function ChatThreadScreen({
       );
     }
     return key;
+  }
+
+  useEffect(() => {
+    if (!chat || !importSource || importStarted.current) return;
+    importStarted.current = true;
+    void importWhatsApp(importSource, settings.provider);
+  }, [chat, importSource]);
+
+  async function importWhatsApp(source: { uri: string; name: string }, provider: ProviderId) {
+    setImporting(true);
+    setError(null);
+    const extracted: string[] = [];
+    try {
+      const current = await loadChat(chatId);
+      if (!current) return;
+      const exported = await readWhatsAppExport(source.uri, source.name);
+      extracted.push(...exported.audios.map((file) => file.uri));
+      if (!exported.messages.length) throw new Error(t('import.empty'));
+      const transcripts: { name: string; text: string }[] = [];
+      const languages = resolveChatLanguages(
+        current.memoAudioLanguage,
+        current.memoOutputLanguage,
+        settings.audioLanguage,
+        locale,
+      );
+      for (const file of exported.audios) {
+        try {
+          const spoken = await transcribeForDisplay({
+            file: toUploadPart({ uri: file.uri, name: file.name, mimeType: file.mimeType, size: null }),
+            provider,
+            apiKey: apiKeyFor(provider),
+            audioLanguage: languages.audio,
+            outputLanguage: languages.output,
+            personName: current.name,
+          });
+          transcripts.push({ name: file.name, text: spoken.text });
+        } catch (caught) {
+          if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
+            const spoken = await transcribeForDisplay({
+              file: toUploadPart({ uri: file.uri, name: file.name, mimeType: file.mimeType, size: null }),
+              provider: 'openai',
+              apiKey: apiKeyFor('openai'),
+              audioLanguage: languages.audio,
+              outputLanguage: languages.output,
+              personName: current.name,
+            });
+            transcripts.push({ name: file.name, text: spoken.text });
+            continue;
+          }
+          throw caught;
+        }
+      }
+      const messages = applyAudioTranscripts(exported.messages, transcripts);
+      const english = locale !== 'de';
+      let prepared;
+      try {
+        prepared = await summarizeWhatsAppExport({
+          provider,
+          apiKey: apiKeyFor(provider),
+          personName: current.name,
+          history: historyForModel(messages),
+          shorterHistory: historyForModel(messages, 60),
+        });
+      } catch (caught) {
+        if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
+          prepared = await summarizeWhatsAppExport({
+            provider: 'openai',
+            apiKey: apiKeyFor('openai'),
+            personName: current.name,
+            history: historyForModel(messages),
+            shorterHistory: historyForModel(messages, 60),
+          });
+        } else {
+          throw caught;
+        }
+      }
+      const now = Date.now();
+      const next = {
+        ...current,
+        context: contextWithSummary(current.context, prepared.summary, english),
+        facts: mergeEntries(current.facts, prepared.facts),
+        events: mergeEntries(current.events, prepared.events),
+        messages: [
+          ...current.messages,
+          {
+            id: createId(),
+            role: 'note' as const,
+            text: formatVisibleHistory(messages),
+            createdAt: now,
+            imagePath: null,
+            imageDescription: null,
+          },
+          {
+            id: createId(),
+            role: 'assistant' as const,
+            text: 'import.done',
+            createdAt: now + 1,
+            imagePath: null,
+            imageDescription: null,
+          },
+        ],
+      };
+      setChat(next);
+      await saveChat(next);
+      await discardExportFiles([source.uri, ...extracted]);
+    } catch (caught) {
+      await discardExportFiles(extracted);
+      if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
+        setFallback({ kind: 'import', detail: caught.message });
+        importStarted.current = false;
+        return;
+      }
+      setError(caught instanceof Error ? caught.message : t('import.failed'));
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function pickWhatsAppExport() {
+    setMenu(false);
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['text/plain', 'text/*', 'application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets[0]) return;
+      const asset = picked.assets[0];
+      const name = asset.name || 'chat.txt';
+      if (!isWhatsAppExport(asset.mimeType || '', name)) {
+        setError(t('import.badFile'));
+        return;
+      }
+      importStarted.current = true;
+      await importWhatsApp({ uri: asset.uri, name }, settings.provider);
+    } catch {
+      setError(t('import.failed'));
+    }
   }
 
   async function send(provider: ProviderId) {
@@ -709,6 +861,7 @@ export function ChatThreadScreen({
     if (job.kind === 'compress') void compress('openai', job.backedUp);
     if (job.kind === 'remember') void remember('openai');
     if (job.kind === 'regenerate') void regenerate(job.message, 'openai');
+    if (job.kind === 'import' && importSource) void importWhatsApp(importSource, 'openai');
   }
 
   if (!chat) {
@@ -720,7 +873,7 @@ export function ChatThreadScreen({
   }
 
   const preview = imageUri(attachment);
-  const busy = sending || transcribing || compressing || recording || remembering;
+  const busy = sending || transcribing || compressing || recording || remembering || importing;
   const canSend = Boolean(draft.trim() || attachment || audioFiles.length) && !busy;
   const longChat = chat.messages.filter((message) => message.role !== 'note').length > 25;
 
@@ -914,6 +1067,10 @@ export function ChatThreadScreen({
               }}
             />
             <MenuItem
+              label={t('import.menu')}
+              onPress={() => void pickWhatsAppExport()}
+            />
+            <MenuItem
               label={t('thread.remember')}
               onPress={() => {
                 setMenu(false);
@@ -1008,11 +1165,11 @@ export function ChatThreadScreen({
           if (detail) setError(detail);
         }}
       />
-      {compressing || remembering ? (
+      {compressing || remembering || importing ? (
         <View style={styles.busyCover}>
           <ActivityIndicator color={colors.white} />
           <Text style={styles.busyText}>
-            {compressing ? t('thread.compressing') : t('thread.remembering')}
+            {importing ? t('import.working') : compressing ? t('thread.compressing') : t('thread.remembering')}
           </Text>
         </View>
       ) : null}

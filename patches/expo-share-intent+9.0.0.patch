@@ -1,8 +1,34 @@
 diff --git a/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt b/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
-index ff5b100..29a5aee 100644
+index ff5b100..d94e2b9 100644
 --- a/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
 +++ b/node_modules/expo-share-intent/android/src/main/java/expo/modules/shareintent/ExpoShareIntentModule.kt
-@@ -142,7 +142,10 @@ class ExpoShareIntentModule : Module() {
+@@ -72,7 +72,7 @@ class ExpoShareIntentModule : Module() {
+             val fileSize = queryResult.getString(queryResult.getColumnIndex(OpenableColumns.SIZE))
+             queryResult.close()
+ 
+-            val mimeType = resolver.getType(uri)!!
++            val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+ 
+             var mediaWidth: String? = null;
+             var mediaHeight: String? = null;
+@@ -123,8 +123,14 @@ class ExpoShareIntentModule : Module() {
+             }
+             if (intent.type == null) return
+             if (intent.type!!.startsWith("text/plain")) {
+-                // text / urls
+-                if (intent.action == Intent.ACTION_SEND) {
++                // A .txt export arrives as text/plain plus EXTRA_STREAM, not as plain text.
++                val stream = if (intent.action == Intent.ACTION_SEND) intent.parcelable<Uri>(Intent.EXTRA_STREAM) else null
++                if (stream != null) {
++                    notifyShareIntent(mapOf(
++                        "files" to arrayOf(getFileInfo(stream)),
++                        "type" to "file"
++                    ))
++                } else if (intent.action == Intent.ACTION_SEND) {
+                     notifyShareIntent(mapOf(
+                         "text" to intent.getStringExtra(Intent.EXTRA_TEXT),
+                         "type" to "text",
+@@ -142,7 +148,10 @@ class ExpoShareIntentModule : Module() {
                  if (intent.action == Intent.ACTION_SEND) {
                      val uri = intent.parcelable<Uri>(Intent.EXTRA_STREAM);
                      if (uri != null) {

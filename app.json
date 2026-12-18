@@ -3,7 +3,7 @@
     "name": "WhatsMind",
     "slug": "WhatsMind",
     "scheme": "whatsmind",
-    "version": "1.1.2",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -22,7 +22,8 @@
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.REQUEST_INSTALL_PACKAGES"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#0F1115",
@@ -35,7 +36,7 @@
     },
     "extra": {
       "githubRepo": "pKzGaming/WhatsMind",
-      "appVersion": "1.1.2",
+      "appVersion": "1.2.0",
       "eas": {
         "projectId": "7483e49e-e60e-4be2-9b26-d9946bdb24c0"
       }
@@ -51,11 +52,15 @@
           "androidIntentFilters": [
             "audio/*",
             "application/ogg",
-            "image/*"
+            "image/*",
+            "text/plain",
+            "application/zip"
           ],
           "androidMultiIntentFilters": [
             "audio/*",
-            "image/*"
+            "image/*",
+            "text/plain",
+            "application/zip"
           ]
         }
       ],

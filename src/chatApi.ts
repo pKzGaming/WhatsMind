@@ -692,6 +692,84 @@ async function requestMemories(options: {
   return parseMemoryPayload(text);
 }
 
+export async function summarizeWhatsAppExport(options: {
+  provider: ProviderId;
+  apiKey: string;
+  personName: string;
+  history: string;
+  shorterHistory: string;
+}): Promise<{ summary: string; facts: string[]; events: string[] }> {
+  try {
+    return await requestWhatsAppImport(options.provider, options.apiKey, options.personName, options.history);
+  } catch (caught) {
+    if (!isContextLimitError(caught) || options.shorterHistory === options.history) throw caught;
+    return requestWhatsAppImport(options.provider, options.apiKey, options.personName, options.shorterHistory);
+  }
+}
+
+async function requestWhatsAppImport(
+  provider: ProviderId,
+  apiKey: string,
+  personName: string,
+  history: string,
+): Promise<{ summary: string; facts: string[]; events: string[] }> {
+  const english = activeLocale() !== 'de';
+  const name = personName.trim() || (english ? 'the other person' : 'die andere Person');
+  const instruction = english
+    ? [
+        `You read a WhatsApp export with ${name}.`,
+        'Reply only with JSON in this form:',
+        '{"summary":"current situation","facts":["lasting info"],"events":["appointment or plan"]}',
+        'summary describes the current situation, the topics and the mood in a few precise sentences. Write it in English.',
+        'facts are lasting information about this person. events are time-related appointments, plans and events.',
+        'Use only information that actually appears in the export. Do not invent messages, facts or plans.',
+        'No markdown and no explanation.',
+      ].join('\n')
+    : [
+        `Du liest einen WhatsApp-Export mit ${name}.`,
+        'Antworte ausschließlich mit JSON in dieser Form:',
+        '{"summary":"aktuelle Lage","facts":["dauerhafte Info"],"events":["Termin oder Plan"]}',
+        'summary beschreibt in wenigen präzisen Sätzen die aktuelle Gesprächslage, die Themen und die Stimmung. Schreibe sie auf Deutsch.',
+        'facts sind dauerhafte Infos zu dieser Person. events sind zeitbezogene Termine, Pläne und Ereignisse.',
+        'Übernimm nur Infos, die im Export tatsächlich vorkommen. Erfinde keine Nachrichten, Fakten oder Pläne.',
+        'Kein Markdown und kein Erklärungstext.',
+      ].join('\n');
+  const text = await completeChat({
+    provider,
+    apiKey,
+    vision: false,
+    messages: [
+      { role: 'system', content: instruction },
+      { role: 'user', content: history || (english ? 'No messages.' : 'Keine Nachrichten.') },
+    ],
+  });
+  return parseImportPayload(text);
+}
+
+function parseImportPayload(raw: string): { summary: string; facts: string[]; events: string[] } {
+  const cleaned = raw.replace(/```json|```/gi, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error(tf('import.failed'));
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+      summary?: unknown;
+      facts?: unknown;
+      events?: unknown;
+    };
+    const summary = typeof parsed.summary === 'string' ? parsed.summary.replace(/\s+/g, ' ').trim() : '';
+    if (!summary) throw new Error(tf('import.failed'));
+    return {
+      summary,
+      facts: cleanMemoryItems(parsed.facts),
+      events: cleanMemoryItems(parsed.events),
+    };
+  } catch (caught) {
+    if (caught instanceof Error && caught.message === tf('import.failed')) throw caught;
+    throw new Error(tf('import.failed'));
+  }
+}
+
 export async function extractProfileMemories(options: {
   provider: ProviderId;
   apiKey: string;

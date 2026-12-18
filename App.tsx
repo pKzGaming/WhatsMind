@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { ActivityIndicator, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useShareIntent, type ShareIntent } from 'expo-share-intent';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { copyAudioToCache, discardCachedAudio, guessName, isSharedAudio, isSharedImage } from './src/audio';
+import {
+  copyExportToCache,
+  discardExportFiles,
+  isWhatsAppExport,
+  looksLikeWhatsAppChat,
+} from './src/whatsappImport';
 import { AppSheet } from './src/components/AppSheet';
 import { ChatFormDialog, ChatPickerDialog } from './src/components/ChatDialogs';
 import { LockGate } from './src/components/LockGate';
@@ -35,7 +42,10 @@ type ChatOverlay = 'none' | 'backups' | 'backup';
 type ShareTarget =
   | { kind: 'text'; text: string }
   | { kind: 'image'; imageName: string }
-  | { kind: 'audio'; files: LocalAudio[] };
+  | { kind: 'audio'; files: LocalAudio[] }
+  | { kind: 'export'; uri: string; name: string };
+
+type ExportJob = { uri: string; name: string };
 
 export default function App() {
   const share = useShareIntent({
@@ -89,6 +99,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   const [draftImage, setDraftImage] = useState<string | null>(null);
   const [draftAudio, setDraftAudio] = useState<LocalAudio[] | null>(null);
   const [pendingShare, setPendingShare] = useState<LocalAudio[] | null>(null);
+  const [importJob, setImportJob] = useState<ExportJob | null>(null);
   const [overlay, setOverlay] = useState<ChatOverlay>('none');
   const [backupId, setBackupId] = useState<string | null>(null);
   const [target, setTarget] = useState<ShareTarget | null>(null);
@@ -105,8 +116,44 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     seen.current = shareIntent;
 
     const sharedFiles = (shareIntent.files ?? []).filter((file) => Boolean(file?.path));
+    const exportFile = sharedFiles.find((file) =>
+      isWhatsAppExport(file.mimeType || '', file.fileName?.trim() || ''),
+    );
+    if (exportFile?.path) {
+      const exportName = exportFile.fileName?.trim() || (exportFile.mimeType?.includes('zip') ? 'chat.zip' : 'chat.txt');
+      setShareNotice(null);
+      void (async () => {
+        try {
+          const uri = await copyExportToCache(exportFile.path, exportName);
+          setTarget({ kind: 'export', uri, name: exportName });
+          setTab('chats');
+          setChatId(null);
+          setOverlay('none');
+        } catch {
+          setShareNotice(t('import.failed'));
+        } finally {
+          resetRef.current();
+        }
+      })();
+      return;
+    }
     if (!sharedFiles.length) {
-      setShareNotice('Es wurde keine Audiodatei oder kein Bild geteilt.');
+      const sharedText = shareIntent.text?.trim() ?? '';
+      if (looksLikeWhatsAppChat(sharedText) && FileSystem.cacheDirectory) {
+        const uri = `${FileSystem.cacheDirectory}whatsmind-export-${Date.now()}.txt`;
+        void FileSystem.writeAsStringAsync(uri, sharedText)
+          .then(() => {
+            setTarget({ kind: 'export', uri, name: 'chat.txt' });
+            setTab('chats');
+            setChatId(null);
+            setOverlay('none');
+            setShareNotice(null);
+          })
+          .catch(() => setShareNotice(t('import.failed')))
+          .finally(() => resetRef.current());
+        return;
+      }
+      setShareNotice(t('share.none'));
       resetRef.current();
       return;
     }
@@ -137,7 +184,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
 
     const image = sharedFiles.find((file) => isSharedImage(file.mimeType || '', file.fileName?.trim() || ''));
     if (!image?.path) {
-      setShareNotice('Diese Datei ist kein unterstütztes Audio oder Bild.');
+      setShareNotice(t('share.unsupported'));
       resetRef.current();
       return;
     }
@@ -211,6 +258,13 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
 
   function deliverTarget(id: string) {
     if (!target) return;
+    if (target.kind === 'export') {
+      setImportJob({ uri: target.uri, name: target.name });
+      setTarget(null);
+      setCreating(false);
+      openThread(id);
+      return;
+    }
     const text = target.kind === 'text' ? target.text : undefined;
     const imageName = target.kind === 'image' ? target.imageName : null;
     const audio = target.kind === 'audio' ? target.files : null;
@@ -244,6 +298,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   async function cancelTarget() {
     if (target?.kind === 'image') await deleteStoredImage(target.imageName);
     if (target?.kind === 'audio') await discardCachedAudio(target.files);
+    if (target?.kind === 'export') await discardExportFiles([target.uri]);
     setTarget(null);
     setCreating(false);
   }
@@ -318,7 +373,9 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
                 draftText={draftText}
                 draftImage={draftImage}
                 draftAudio={draftAudio}
+                importSource={importJob}
                 onBack={() => {
+                  setImportJob(null);
                   setChatId(null);
                   setOverlay('none');
                 }}
@@ -368,7 +425,9 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
               ? target.files.length > 1
                 ? t('picker.audios')
                 : t('picker.audio')
-              : t('picker.text')
+              : target?.kind === 'export'
+                ? t('import.title')
+                : t('picker.text')
         }
         chats={chats}
         onSelect={deliverTarget}
