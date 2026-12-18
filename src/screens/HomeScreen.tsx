@@ -17,6 +17,7 @@ import { completeChat } from '../chatApi';
 import { ChoiceDialog } from '../components/ChoiceDialog';
 import { LanguageField } from '../components/LanguageField';
 import { HistoryModal } from '../components/HistoryModal';
+import { RawTextDisclosure } from '../components/RawTextDisclosure';
 import { languageName, useI18n } from '../i18n';
 import {
   GLOBAL_AUDIO_OPTIONS,
@@ -59,12 +60,18 @@ export function HomeScreen({
   const { settings, loadError, saveSettings } = useSettings();
   const { transcripts, addTranscript } = useLibrary();
   const [candidate, setCandidate] = useState<LocalAudio[] | null>(null);
-  const [batch, setBatch] = useState<{ files: LocalAudio[]; index: number; parts: string[] } | null>(null);
+  const [batch, setBatch] = useState<{
+    files: LocalAudio[];
+    index: number;
+    parts: string[];
+    rawParts: string[];
+  } | null>(null);
   const [progress, setProgress] = useState('');
   const [confirmVisible, setConfirmVisible] = useState(false);
   const [activeFile, setActiveFile] = useState<LocalAudio | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [result, setResult] = useState('');
+  const [resultRaw, setResultRaw] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [fallbackDetail, setFallbackDetail] = useState('');
   const [copied, setCopied] = useState(false);
@@ -144,10 +151,11 @@ export function HomeScreen({
     void convertFiles(files, settings.provider);
   }
 
-  function keepPartial(parts: string[], message: string) {
+  function keepPartial(parts: string[], rawParts: string[], message: string) {
     setProgress('');
     if (parts.length) {
       setResult(parts.join('\n\n'));
+      setResultRaw(rawParts.join('\n\n'));
       setActionResult(null);
       setPhase('done');
       setError(t('home.partial', { message }));
@@ -160,7 +168,7 @@ export function HomeScreen({
   async function convertFiles(
     files: LocalAudio[],
     provider: ProviderId,
-    resume?: { files: LocalAudio[]; index: number; parts: string[] },
+    resume?: { files: LocalAudio[]; index: number; parts: string[]; rawParts: string[] },
   ) {
     const apiKey = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
     if (!apiKey) {
@@ -173,7 +181,7 @@ export function HomeScreen({
       return;
     }
 
-    const job = resume ?? { files, index: 0, parts: [] as string[] };
+    const job = resume ?? { files, index: 0, parts: [] as string[], rawParts: [] as string[] };
     setBatch(job);
     setActiveFile({
       uri: files[0].uri,
@@ -181,7 +189,10 @@ export function HomeScreen({
       mimeType: files[0].mimeType,
       size: files.length === 1 ? files[0].size : null,
     });
-    if (!resume) setResult('');
+    if (!resume) {
+      setResult('');
+      setResultRaw('');
+    }
     setCopied(false);
     setError(null);
     setPhase('working');
@@ -193,42 +204,51 @@ export function HomeScreen({
       try {
         upload = toUploadPart(file);
       } catch (caught) {
-        keepPartial(job.parts, caught instanceof Error ? caught.message : t('home.fileUnusable'));
+        keepPartial(job.parts, job.rawParts, caught instanceof Error ? caught.message : t('home.fileUnusable'));
         return;
       }
 
       try {
-        const text = await transcribeForDisplay({
+        const converted = await transcribeForDisplay({
           file: upload,
           provider,
           apiKey,
           audioLanguage,
           outputLanguage,
         });
+        const text = converted.text;
+        const raw = converted.raw;
         job.parts.push(files.length > 1 ? `Teil ${index + 1}:\n${text}` : text);
+        job.rawParts.push(files.length > 1 ? `Teil ${index + 1}:\n${raw}` : raw);
         job.index = index + 1;
       } catch (caught) {
         const message = caught instanceof Error ? caught.message : t('home.convertFailed');
         if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
-          setBatch({ files, index, parts: [...job.parts] });
+          setBatch({ files, index, parts: [...job.parts], rawParts: [...job.rawParts] });
           setFallbackDetail(message);
           setProgress('');
           setPhase('fallback');
           return;
         }
-        keepPartial(job.parts, message);
+        keepPartial(job.parts, job.rawParts, message);
         return;
       }
     }
 
     const text = job.parts.join('\n\n');
+    const raw = job.rawParts.join('\n\n');
     setResult(text);
+    setResultRaw(raw);
     setProgress('');
     setActionResult(null);
     setPhase('done');
     setBatch(null);
     try {
-      await addTranscript(files.length > 1 ? t('home.memos', { count: files.length }) : files[0].name, text);
+      await addTranscript(
+        files.length > 1 ? t('home.memos', { count: files.length }) : files[0].name,
+        text,
+        raw,
+      );
     } catch {
       setError(t('home.historySaveFailed'));
     }
@@ -236,8 +256,9 @@ export function HomeScreen({
 
   function onCancelFallback() {
     const parts = batch?.parts ?? [];
+    const rawParts = batch?.rawParts ?? [];
     setBatch(null);
-    keepPartial(parts, fallbackDetail || t('home.groqFailed'));
+    keepPartial(parts, rawParts, fallbackDetail || t('home.groqFailed'));
   }
 
   function onConfirmFallback() {
@@ -407,6 +428,7 @@ export function HomeScreen({
             <Text style={styles.resultText} selectable>
               {result}
             </Text>
+            {resultRaw ? <RawTextDisclosure raw={resultRaw} /> : null}
             <Pressable
               style={({ pressed }) => [styles.copy, pressed && styles.primaryPressed]}
               onPress={() => void copyResult()}
@@ -667,8 +689,8 @@ function makeStyles(colors: Palette) {
   resultText: {
     marginTop: spacing.md,
     color: colors.ink,
-    fontSize: 20,
-    lineHeight: 30,
+    fontSize: 15,
+    lineHeight: 22,
   },
   copy: {
     marginTop: spacing.lg,

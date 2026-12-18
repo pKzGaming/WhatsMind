@@ -33,7 +33,7 @@ type LibraryValue = {
   ready: boolean;
   transcripts: TranscriptRecord[];
   chats: ChatSummary[];
-  addTranscript: (fileName: string, text: string) => Promise<void>;
+  addTranscript: (fileName: string, text: string, rawText?: string) => Promise<void>;
   createChat: (
     name: string,
     context: string,
@@ -80,8 +80,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const rememberTranscript = useCallback(async (fileName: string, text: string) => {
-    const next = await addTranscript(fileName, text);
+  const rememberTranscript = useCallback(async (fileName: string, text: string, rawText?: string) => {
+    const next = await addTranscript(fileName, text, rawText);
     setTranscripts(next);
   }, []);
 

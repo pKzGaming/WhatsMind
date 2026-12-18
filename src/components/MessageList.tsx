@@ -70,7 +70,7 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
         return (
           <Pressable
             key={message.id}
-            style={[styles.bubble, mine ? styles.mine : styles.theirs, uri ? styles.bubbleWide : null]}
+            style={[styles.bubble, mine ? styles.mine : styles.theirs]}
             onLongPress={() => setMenu(message)}
             delayLongPress={280}
           >
@@ -184,6 +184,7 @@ function ChatImage({
   onLongPress: () => void;
 }) {
   const [ratio, setRatio] = useState(3 / 4);
+  const size = previewSize(ratio);
   return (
     <Pressable
       onPress={onPress}
@@ -195,7 +196,7 @@ function ChatImage({
       <Image
         source={{ uri }}
         resizeMode="contain"
-        style={[imageStyles.bubble, { aspectRatio: ratio }]}
+        style={[imageStyles.bubble, size]}
         onLoad={(event) => {
           const { width, height } = event.nativeEvent.source;
           if (width > 0 && height > 0) setRatio(width / height);
@@ -237,8 +238,22 @@ function ImagePreview({ uri, onClose }: { uri: string | null; onClose: () => voi
   );
 }
 
+const PREVIEW_MAX_WIDTH = 180;
+const PREVIEW_MAX_HEIGHT = 220;
+
+function previewSize(ratio: number): { width: number; height: number } {
+  const safe = ratio > 0 ? ratio : 3 / 4;
+  let width = PREVIEW_MAX_WIDTH;
+  let height = width / safe;
+  if (height > PREVIEW_MAX_HEIGHT) {
+    height = PREVIEW_MAX_HEIGHT;
+    width = height * safe;
+  }
+  return { width, height };
+}
+
 const imageStyles = StyleSheet.create({
-  bubble: { width: '100%', borderRadius: 12, backgroundColor: '#111318' },
+  bubble: { borderRadius: 10, backgroundColor: '#111318' },
   root: { flex: 1, backgroundColor: '#000000' },
   full: { flex: 1, width: '100%' },
   bar: { position: 'absolute', top: 0, right: 0, paddingHorizontal: 8, paddingBottom: 12 },
@@ -270,7 +285,6 @@ function makeStyles(colors: Palette) {
       gap: 4,
     },
     mine: { alignSelf: 'flex-end', backgroundColor: colors.bubbleMine, borderBottomRightRadius: 6 },
-    bubbleWide: { width: '88%' },
     theirs: {
       alignSelf: 'flex-start',
       backgroundColor: colors.card,

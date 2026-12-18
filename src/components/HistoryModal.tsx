@@ -3,6 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import * as Clipboard from 'expo-clipboard';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { RawTextDisclosure } from './RawTextDisclosure';
 import { formatStamp, previewText } from '../format';
 import { useI18n } from '../i18n';
 import { spacing, useColors, type Palette } from '../theme';
@@ -53,6 +54,7 @@ export function HistoryModal({ visible, transcripts, onClose }: Props) {
             <Text style={styles.body} selectable>
               {selected.text}
             </Text>
+            {selected.rawText ? <RawTextDisclosure key={selected.id} raw={selected.rawText} /> : null}
             <Pressable style={styles.copy} onPress={() => void copyText()} accessibilityRole="button">
               <Text style={styles.copyText}>{t('history.copy')}</Text>
             </Pressable>
@@ -88,7 +90,7 @@ function makeStyles(colors: Palette) {
   title: { color: colors.ink, fontSize: 28, fontWeight: '700' },
   content: { padding: spacing.lg, gap: spacing.md },
   meta: { color: colors.muted, fontSize: 14 },
-  body: { color: colors.ink, fontSize: 18, lineHeight: 28 },
+  body: { color: colors.ink, fontSize: 15, lineHeight: 22 },
   copy: {
     minHeight: 52,
     borderRadius: 14,

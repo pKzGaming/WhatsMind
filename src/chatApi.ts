@@ -1,7 +1,12 @@
 import { createId, formatStamp } from './format';
 import { errorFromResponse, isContextLimitError, ProviderRequestError } from './providerError';
 import { activeLocale, languageName, tf } from './i18n';
-import type { SpeechLanguageId } from './languages';
+import {
+  needsTranslation,
+  type AudioLanguageSetting,
+  type OutputLanguageSetting,
+  type SpeechLanguageId,
+} from './languages';
 import {
   entryKey,
   normalizeBackgrounds,
@@ -305,6 +310,61 @@ function messageText(message: { content?: unknown; reasoning?: unknown }): strin
   return '';
 }
 
+const CORRECTION_DE =
+  'Du bist ein intelligenter Korrektur-Assistent für Sprachnachrichten-Transkripte. Deine Aufgabe ist es, akustische Verhörer von Whisper anhand des Satzzusammenhangs und des Klangs aktiv in das sinnvoll gemeinte Wort zu korrigieren (z. B. wenn ein Wort im Kontext keinen Sinn ergibt, aber ähnlich klingt wie das logische Wort), falsch geschriebene Eigennamen zu berichtigen sowie saubere Zeichensetzung und Absätze einzufügen.\nWICHTIGE REGELN:\n1. Nutze den Satzzusammenhang aktiv, um verhörte Wörter sinnvoll zu reparieren – aber erfinde keine neuen Sätze oder zusätzlichen Informationen hinzu.\n2. Erhalte den natürlichen Schreibstil, die Umgangssprache und die genaue Aussage der Person.\n3. Setze nur dann ein \'[?]\' hinter ein Wort, wenn eine Stelle völlig zusammenhanglos ist und absolut kein Sinn erkennbar ist.\n4. Gib ausschließlich den korrigierten Text ohne Einleitung oder Kommentar zurück.';
+
+const CORRECTION_EN =
+  'You are an intelligent correction assistant for voice-message transcripts. Correct Whisper\'s acoustic mishearings from the sentence context and the sound into the word that was actually meant (for example when a word makes no sense in context but sounds like the logical word), fix misspelled proper names, and insert clean punctuation and paragraphs.\nIMPORTANT RULES:\n1. Use the sentence context actively to repair misheard words, but do not invent new sentences or extra information.\n2. Keep the person\'s natural style, colloquial language and exact meaning.\n3. Put a \'[?]\' after a word only when a passage is completely incoherent and no meaning can be recognized at all.\n4. Return only the corrected text, with no introduction and no comment.';
+
+export async function proofreadTranscript(options: {
+  provider: ProviderId;
+  apiKey: string;
+  text: string;
+  audioLanguage: AudioLanguageSetting;
+  detected: SpeechLanguageId | null;
+  outputLanguage: OutputLanguageSetting;
+  personName?: string;
+}): Promise<string> {
+  const source = options.detected ?? (options.audioLanguage === 'auto' ? null : options.audioLanguage);
+  const translating = needsTranslation(options.audioLanguage, options.detected, options.outputLanguage);
+  const target = translating && options.outputLanguage !== 'original' ? options.outputLanguage : source;
+  const german = target === 'de' || (target == null && activeLocale() === 'de');
+  const lines = [german ? CORRECTION_DE : CORRECTION_EN];
+  const name = options.personName?.trim();
+  if (name) {
+    lines.push(
+      german
+        ? `Der Name der Person lautet „${name}“. Nutze ihn als Rechtschreib-Referenz für Eigennamen.`
+        : `The person's name is "${name}". Use it as the spelling reference for proper names.`,
+    );
+  }
+  if (translating && options.outputLanguage !== 'original') {
+    const language = languageName(options.outputLanguage, german ? 'de' : 'en');
+    lines.push(
+      german
+        ? `Übersetze den korrigierten Text außerdem natürlich und sinngetreu auf ${language}. Gib nur diese Übersetzung zurück.`
+        : `Also translate the corrected text naturally and faithfully into ${language}. Return only that translation.`,
+    );
+  } else if (!german) {
+    lines.push(
+      target
+        ? `Return the corrected text only in ${languageName(target, 'en')}. Do not translate it into another language.`
+        : 'Keep the original language of the transcript. Do not translate it.',
+    );
+  }
+  const reply = await completeChat({
+    provider: options.provider,
+    apiKey: options.apiKey,
+    vision: false,
+    temperature: 0.2,
+    messages: [
+      { role: 'system', content: lines.join('\n\n') },
+      { role: 'user', content: options.text },
+    ],
+  });
+  return reply.trim() || options.text;
+}
+
 export async function translateTranscript(options: {
   provider: ProviderId;
   apiKey: string;
@@ -337,6 +397,7 @@ export async function completeChat(options: {
   apiKey: string;
   messages: ApiMessage[];
   vision: boolean;
+  temperature?: number;
 }): Promise<string> {
   const model = options.vision ? VISION_MODELS[options.provider] : TEXT_MODELS[options.provider];
   let response: Response;
@@ -351,6 +412,7 @@ export async function completeChat(options: {
       body: JSON.stringify({
         model,
         messages: options.messages,
+        ...(options.temperature == null ? {} : { temperature: options.temperature }),
       }),
     });
   } catch {

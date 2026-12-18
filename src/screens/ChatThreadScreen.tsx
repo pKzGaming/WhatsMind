@@ -233,11 +233,12 @@ export function ChatThreadScreen({
             apiKey: apiKeyFor(provider),
             audioLanguage: languages.audio,
             outputLanguage: languages.output,
+            personName: chat.name,
           });
           parts.push(
             audioFiles.length > 1
-              ? t('thread.memoOne', { index: index + 1, name: file.name, text: transcript })
-              : transcript,
+              ? t('thread.memoOne', { index: index + 1, name: file.name, text: transcript.text })
+              : transcript.text,
           );
         }
         spoken = parts.join('\n\n');
@@ -413,8 +414,9 @@ export function ChatThreadScreen({
         apiKey: apiKeyFor(provider),
         audioLanguage: languages.audio,
         outputLanguage: languages.output,
+        personName: chat?.name,
       });
-      setDraft((current) => (current.trim() ? `${current.trim()} ${text}` : text));
+      setDraft((current) => (current.trim() ? `${current.trim()} ${text.text}` : text.text));
     } catch (caught) {
       if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
         setFallback({ kind: 'mic', uri, detail: caught.message });

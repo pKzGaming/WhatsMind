@@ -142,6 +142,10 @@ function parseTranscripts(raw: string): TranscriptRecord[] {
   if (!Array.isArray(parsed)) return [];
   return parsed
     .filter((item) => item && typeof item.text === 'string' && typeof item.id === 'string')
+    .map((item) => ({
+      ...item,
+      ...(typeof item.rawText === 'string' && item.rawText.trim() ? { rawText: item.rawText } : { rawText: undefined }),
+    }))
     .slice(0, MAX_TRANSCRIPTS);
 }
 
@@ -168,7 +172,7 @@ export async function saveTranscriptSnapshot(items: TranscriptRecord[]): Promise
   await AsyncStorage.setItem(TRANSCRIPT_KEY, json);
 }
 
-export async function addTranscript(fileName: string, text: string): Promise<TranscriptRecord[]> {
+export async function addTranscript(fileName: string, text: string, rawText?: string): Promise<TranscriptRecord[]> {
   const current = await loadTranscripts();
   const next: TranscriptRecord[] = [
     {
@@ -176,6 +180,7 @@ export async function addTranscript(fileName: string, text: string): Promise<Tra
       createdAt: Date.now(),
       fileName,
       text,
+      ...(rawText?.trim() ? { rawText } : {}),
     },
     ...current,
   ].slice(0, MAX_TRANSCRIPTS);

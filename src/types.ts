@@ -35,6 +35,7 @@ export type TranscriptRecord = {
   createdAt: number;
   fileName: string;
   text: string;
+  rawText?: string;
 };
 
 export const RELATIONSHIPS = [

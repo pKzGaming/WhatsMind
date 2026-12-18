@@ -1,6 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
-import { tf } from './i18n';
+import { activeLocale, tf } from './i18n';
 import { normalizeDetectedLanguage, type AudioLanguageSetting, type SpeechLanguageId } from './languages';
 import { cleanServerMessage, friendlyStatus, ProviderRequestError } from './providerError';
 import type { ProviderId, UploadPart } from './types';
@@ -17,6 +17,23 @@ const PROVIDERS = {
     model: 'whisper-1',
   },
 } as const;
+
+const WHISPER_PROMPTS: Record<SpeechLanguageId, string> = {
+  de: 'Hallo, hier ist eine deutsche Sprachnachricht mit korrekter Rechtschreibung und Zeichensetzung.',
+  en: 'Hello, this is an English voice message with correct spelling and punctuation.',
+  tr: 'Merhaba, bu doğru yazım ve noktalama içeren bir Türkçe sesli mesaj.',
+  es: 'Hola, este es un mensaje de voz en español con ortografía y puntuación correctas.',
+  fr: 'Bonjour, voici un message vocal en français avec une orthographe et une ponctuation correctes.',
+  it: 'Ciao, questo è un messaggio vocale in italiano con ortografia e punteggiatura corrette.',
+  pl: 'Cześć, to wiadomość głosowa po polsku z poprawną pisownią i interpunkcją.',
+  ru: 'Привет, это голосовое сообщение на русском языке с правильной орфографией и пунктуацией.',
+  ar: 'مرحبا، هذه رسالة صوتية بالعربية مع إملاء وعلامات ترقيم صحيحة.',
+};
+
+function whisperPrompt(language: AudioLanguageSetting): string {
+  if (language !== 'auto') return WHISPER_PROMPTS[language];
+  return WHISPER_PROMPTS[activeLocale()];
+}
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   '.ogg': 'audio/ogg',
@@ -89,6 +106,7 @@ export async function transcribeAudio(
       parameters: {
         model: isGroq ? 'whisper-large-v3' : 'whisper-1',
         response_format: 'verbose_json',
+        prompt: whisperPrompt(language),
         ...(language === 'auto' ? {} : { language }),
       },
     });
