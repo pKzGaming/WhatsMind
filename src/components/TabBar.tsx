@@ -1,15 +1,16 @@
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { spacing, useColors, type Palette } from '../theme';
 
 export type TabId = 'memo' | 'chats' | 'settings';
 
-const TABS: { id: TabId; label: string }[] = [
-  { id: 'memo', label: 'Sprachmemo' },
-  { id: 'chats', label: 'KI-Chat' },
-  { id: 'settings', label: 'Einstellungen' },
+const TABS: { id: TabId; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { id: 'memo', label: 'Sprachmemo', icon: 'mic-outline' },
+  { id: 'chats', label: 'KI-Chat', icon: 'chatbubble-ellipses-outline' },
+  { id: 'settings', label: 'Einstellungen', icon: 'settings-outline' },
 ];
 
 type Props = {
@@ -34,8 +35,8 @@ export function TabBar({ active, onChange }: Props) {
             accessibilityRole="tab"
             accessibilityState={{ selected }}
           >
+            <Ionicons name={tab.icon} size={22} color={selected ? colors.accent : colors.muted} />
             <Text style={[styles.label, selected && styles.labelOn]}>{tab.label}</Text>
-            <View style={[styles.mark, selected && styles.markOn]} />
           </Pressable>
         );
       })}
@@ -65,15 +66,6 @@ function makeStyles(colors: Palette) {
   },
   labelOn: {
     color: colors.accent,
-  },
-  mark: {
-    width: 18,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: 'transparent',
-  },
-  markOn: {
-    backgroundColor: colors.accent,
   },
 });
 }

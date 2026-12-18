@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useMemo } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -12,6 +13,7 @@ import {
   View,
   type ScrollViewInstance,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import {
   RecordingPresets,
   requestRecordingPermissionsAsync,
@@ -19,10 +21,11 @@ import {
   useAudioRecorder,
 } from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { toUploadPart } from '../audio';
-import { buildChatRequest, completeChat, summarizeConversation } from '../chatApi';
+import { buildChatRequest, completeChat, extractProfileMemories, mergeEntries, summarizeConversation } from '../chatApi';
+import { Avatar } from '../components/Avatar';
 import { ChatFormDialog } from '../components/ChatDialogs';
 import { ChoiceDialog } from '../components/ChoiceDialog';
 import { MessageList } from '../components/MessageList';
@@ -35,11 +38,21 @@ import {
   deleteStoredImage,
   imageUri,
   readImageBase64,
+  resolveAvatar,
   storeCompressedImage,
 } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
 import { transcribeAudio } from '../transcribe';
-import { COMPRESS_NOTE, type ChatMessage, type ChatRecord, type ProviderId, type RelationshipId } from '../types';
+import {
+  COMPRESS_NOTE,
+  type AvatarChoice,
+  type BackgroundId,
+  type ChatMessage,
+  type ChatRecord,
+  type ProfileEntry,
+  type ProviderId,
+  type RelationshipId,
+} from '../types';
 
 type Props = {
   chatId: string;
@@ -54,6 +67,7 @@ type Fallback =
   | { kind: 'send'; detail: string }
   | { kind: 'mic'; uri: string; detail: string }
   | { kind: 'compress'; detail: string; backedUp: boolean }
+  | { kind: 'remember'; detail: string }
   | { kind: 'regenerate'; message: ChatMessage; detail: string };
 
 export function ChatThreadScreen({
@@ -66,6 +80,8 @@ export function ChatThreadScreen({
 }: Props) {
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
+  const insets = useSafeAreaInsets();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const { settings } = useSettings();
   const { loadChat, saveChat } = useLibrary();
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -81,7 +97,9 @@ export function ChatThreadScreen({
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [compressing, setCompressing] = useState(false);
+  const [remembering, setRemembering] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [fallback, setFallback] = useState<Fallback | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const attachmentRef = useRef<string | null>(attachment);
@@ -106,6 +124,17 @@ export function ChatThreadScreen({
       active = false;
     };
   }, [chatId, loadChat]);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvent, () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -143,6 +172,9 @@ export function ChatThreadScreen({
         messages: buildChatRequest({
           context: chat.context,
           relationship: chat.relationship,
+          backgrounds: chat.backgrounds,
+          facts: chat.facts,
+          events: chat.events,
           history: chat.messages,
           text,
           imageBase64,
@@ -274,23 +306,39 @@ export function ChatThreadScreen({
     }
     setCompressing(true);
     setError(null);
+    setNotice(null);
     let didBackup = backedUp;
+    let working = chat;
     try {
+      const remembered = await rememberQuietly(working, provider);
+      if (remembered !== working) {
+        const addedFacts = remembered.facts.length - working.facts.length;
+        const addedEvents = remembered.events.length - working.events.length;
+        working = remembered;
+        setChat(working);
+        await saveChat(working);
+        if (addedFacts > 0 || addedEvents > 0) {
+          setNotice(memoryNotice(addedFacts, addedEvents));
+        }
+      }
       if (!didBackup) {
-        await createBackup(chat);
+        await createBackup(working);
         didBackup = true;
       }
       const summary = await summarizeConversation({
-        context: chat.context,
-        relationship: chat.relationship,
-        messages: chat.messages,
+        context: working.context,
+        relationship: working.relationship,
+        backgrounds: working.backgrounds,
+        facts: working.facts,
+        events: working.events,
+        messages: working.messages,
         provider,
         apiKey: apiKeyFor(provider),
       });
       const now = Date.now();
       const next: ChatRecord = {
-        ...chat,
-        context: chat.context,
+        ...working,
+        context: working.context,
         messages: [
           {
             id: createId(),
@@ -336,12 +384,87 @@ export function ChatThreadScreen({
     }
   }
 
-  async function saveContext(_name: string, context: string, relationship: RelationshipId) {
-    if (!chat) return;
-    const next = { ...chat, context, relationship };
-    setChat(next);
-    setEditing(false);
+  async function applyMemories(current: ChatRecord, provider: ProviderId): Promise<ChatRecord> {
+    const found = await extractProfileMemories({
+      provider,
+      apiKey: apiKeyFor(provider),
+      messages: current.messages,
+      facts: current.facts,
+      events: current.events,
+    });
+    const facts = mergeEntries(current.facts, found.facts);
+    const events = mergeEntries(current.events, found.events);
+    const unchanged =
+      facts.length === current.facts.length &&
+      events.length === current.events.length &&
+      facts.every((entry, index) => entry.text === current.facts[index]?.text) &&
+      events.every((entry, index) => entry.text === current.events[index]?.text);
+    return unchanged ? current : { ...current, facts, events };
+  }
+
+  async function rememberQuietly(current: ChatRecord, provider: ProviderId): Promise<ChatRecord> {
     try {
+      return await applyMemories(current, provider);
+    } catch (caught) {
+      if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
+        try {
+          return await applyMemories(current, 'openai');
+        } catch {
+          return current;
+        }
+      }
+      return current;
+    }
+  }
+
+  async function remember(provider: ProviderId) {
+    if (!chat || remembering || compressing || sending) return;
+    const hasContent = chat.messages.some(
+      (message) => message.role !== 'note' && (message.text.trim() || message.imageDescription),
+    );
+    if (!hasContent) {
+      setNotice(null);
+      setError('Im Chat gibt es noch nichts, woraus Fakten oder Termine erkannt werden können.');
+      return;
+    }
+    setRemembering(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await applyMemories(chat, provider);
+      if (next === chat) {
+        setNotice('Keine neuen Fakten oder Termine erkannt.');
+        return;
+      }
+      setChat(next);
+      await saveChat(next);
+      setNotice(memoryNotice(next.facts.length - chat.facts.length, next.events.length - chat.events.length));
+    } catch (caught) {
+      if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
+        setFallback({ kind: 'remember', detail: caught.message });
+        return;
+      }
+      setError(caught instanceof Error ? caught.message : 'Fakten und Termine konnten nicht erkannt werden.');
+    } finally {
+      setRemembering(false);
+    }
+  }
+
+  async function saveContext(
+    _name: string,
+    context: string,
+    relationship: RelationshipId,
+    backgrounds: BackgroundId[],
+    facts: ProfileEntry[],
+    events: ProfileEntry[],
+    avatar: AvatarChoice,
+  ) {
+    if (!chat) return;
+    try {
+      const avatarPath = await resolveAvatar(chat.avatarPath, avatar);
+      const next = { ...chat, context, relationship, backgrounds, facts, events, avatarPath };
+      setChat(next);
+      setEditing(false);
       await saveChat(next);
     } catch {
       setError('Der Personen-Kontext konnte nicht gespeichert werden.');
@@ -385,6 +508,9 @@ export function ChatThreadScreen({
         messages: buildChatRequest({
           context: chat.context,
           relationship: chat.relationship,
+          backgrounds: chat.backgrounds,
+          facts: chat.facts,
+          events: chat.events,
           history: chat.messages.slice(0, userIndex),
           text: user.text,
           imageBase64,
@@ -426,6 +552,7 @@ export function ChatThreadScreen({
     if (job.kind === 'send') void send('openai');
     if (job.kind === 'mic') void transcribeClip(job.uri, 'openai');
     if (job.kind === 'compress') void compress('openai', job.backedUp);
+    if (job.kind === 'remember') void remember('openai');
     if (job.kind === 'regenerate') void regenerate(job.message, 'openai');
   }
 
@@ -438,7 +565,7 @@ export function ChatThreadScreen({
   }
 
   const preview = imageUri(attachment);
-  const busy = sending || transcribing || compressing || recording;
+  const busy = sending || transcribing || compressing || recording || remembering;
   const longChat = chat.messages.filter((message) => message.role !== 'note').length > 25;
 
   return (
@@ -447,9 +574,12 @@ export function ChatThreadScreen({
         <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Zurück" style={styles.iconButton}>
           <Text style={styles.back}>‹</Text>
         </Pressable>
-        <Text style={styles.title} numberOfLines={1}>
-          {chat.name}
-        </Text>
+        <View style={styles.titleBlock}>
+          <Avatar name={chat.name} imagePath={chat.avatarPath} size={34} />
+          <Text style={styles.title} numberOfLines={1}>
+            {chat.name}
+          </Text>
+        </View>
         <Pressable
           onPress={() => setMenu(true)}
           accessibilityRole="button"
@@ -470,7 +600,8 @@ export function ChatThreadScreen({
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top : 0}
       >
         <ScrollView
           ref={scrollRef}
@@ -484,6 +615,7 @@ export function ChatThreadScreen({
             onRegenerate={(message) => void regenerate(message, settings.provider)}
           />
           {sending ? <Text style={styles.status}>Antwort wird erstellt …</Text> : null}
+          {notice ? <Text style={styles.notice}>{notice}</Text> : null}
           {error ? <Text style={styles.error}>{error}</Text> : null}
         </ScrollView>
 
@@ -498,40 +630,59 @@ export function ChatThreadScreen({
         {recording ? <Text style={styles.recording}>Aufnahme läuft. Tippe erneut auf das Mikrofon.</Text> : null}
         {transcribing ? <Text style={styles.recording}>Sprachnachricht wird in Text umgewandelt …</Text> : null}
 
-        <Pressable
-          style={[styles.styleChip, myStyle ? styles.styleChipOn : styles.styleChipOff]}
-          onPress={() => setMyStyle((value) => !value)}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: myStyle }}
-          accessibilityLabel={myStyle ? 'Mein Stil ist an' : 'Mein Stil ist aus'}
-        >
-          <Text style={[styles.styleChipText, myStyle ? styles.styleChipTextOn : styles.styleChipTextOff]}>
-            Mein Stil: {myStyle ? 'AN' : 'AUS'}
-          </Text>
-        </Pressable>
-
-        <View style={styles.composer}>
-          <Pressable onPress={() => void pickImage()} disabled={busy} accessibilityLabel="Bild auswählen">
-            <Text style={[styles.tool, busy && styles.dim]}>Bild</Text>
-          </Pressable>
-          <Pressable onPress={() => void toggleMic()} disabled={sending || transcribing || compressing} accessibilityLabel="Mikrofon">
-            <Text style={[styles.tool, recording && styles.toolLive]}>{recording ? 'Stopp' : 'Mikro'}</Text>
-          </Pressable>
-          <TextInput
-            value={draft}
-            onChangeText={setDraft}
-            placeholder="Nachricht"
-            placeholderTextColor={colors.muted}
-            style={styles.input}
-            multiline
-          />
+        <View style={styles.styleRow}>
           <Pressable
-            style={[styles.send, (!draft.trim() && !attachment) || busy ? styles.dim : null]}
+            style={[styles.styleChip, myStyle ? styles.styleChipOn : styles.styleChipOff]}
+            onPress={() => setMyStyle((value) => !value)}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: myStyle }}
+            accessibilityLabel={myStyle ? 'Mein Stil ist an' : 'Mein Stil ist aus'}
+          >
+            <Text style={[styles.styleChipText, myStyle ? styles.styleChipTextOn : styles.styleChipTextOff]}>
+              Mein Stil: {myStyle ? 'AN' : 'AUS'}
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={[styles.composer, { paddingBottom: keyboardOpen ? 10 : Math.max(insets.bottom, 14) }]}>
+          <View style={styles.inputPill}>
+            <Pressable
+              onPress={() => void pickImage()}
+              disabled={busy}
+              accessibilityLabel="Bild auswählen"
+              style={styles.iconButton}
+            >
+              <Ionicons name="image-outline" size={22} color={busy ? colors.muted : colors.ink} />
+            </Pressable>
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="Nachricht"
+              placeholderTextColor={colors.muted}
+              style={styles.input}
+              multiline
+            />
+            <Pressable
+              onPress={() => void toggleMic()}
+              disabled={sending || transcribing || compressing}
+              accessibilityLabel="Mikrofon"
+              style={styles.iconButton}
+            >
+              <Ionicons
+                name={recording ? 'stop-circle-outline' : 'mic-outline'}
+                size={22}
+                color={recording ? colors.danger : colors.ink}
+              />
+            </Pressable>
+          </View>
+          <Pressable
+            style={[styles.send, ((!draft.trim() && !attachment) || busy) && styles.dim]}
             disabled={(!draft.trim() && !attachment) || busy}
             onPress={() => void send(settings.provider)}
             accessibilityRole="button"
+            accessibilityLabel="Senden"
           >
-            <Text style={styles.sendText}>Senden</Text>
+            <Ionicons name="arrow-up" size={22} color={colors.white} />
           </Pressable>
         </View>
       </KeyboardAvoidingView>
@@ -544,6 +695,13 @@ export function ChatThreadScreen({
               onPress={() => {
                 setMenu(false);
                 setEditing(true);
+              }}
+            />
+            <MenuItem
+              label="Fakten & Termine aus Chat merken"
+              onPress={() => {
+                setMenu(false);
+                void remember(settings.provider);
               }}
             />
             <MenuItem
@@ -570,14 +728,20 @@ export function ChatThreadScreen({
         initialName={chat.name}
         initialContext={chat.context}
         initialRelationship={chat.relationship}
+        initialBackgrounds={chat.backgrounds}
+        initialFacts={chat.facts}
+        initialEvents={chat.events}
+        initialAvatar={chat.avatarPath}
         nameEditable={false}
         confirmLabel="Speichern"
         onCancel={() => setEditing(false)}
-        onSubmit={(name, context, relationship) => void saveContext(name, context, relationship)}
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar) =>
+          void saveContext(name, context, relationship, backgrounds, facts, events, avatar)
+        }
       />
       <ChoiceDialog
         visible={confirmCompress}
-        message="Der komplette Verlauf wird zuerst als Backup gesichert. Danach ersetzt eine Zusammenfassung den aktiven Chat. Der Personen-Kontext bleibt erhalten."
+        message="Der komplette Verlauf wird zuerst als Backup gesichert. Danach ersetzt eine Zusammenfassung den aktiven Chat. Der Personen-Kontext bleibt erhalten. Neue Fakten und Termine werden dabei ergänzt."
         confirmLabel="Ja"
         cancelLabel="Abbrechen"
         onCancel={() => setConfirmCompress(false)}
@@ -610,14 +774,23 @@ export function ChatThreadScreen({
           if (detail) setError(detail);
         }}
       />
-      {compressing ? (
+      {compressing || remembering ? (
         <View style={styles.busyCover}>
           <ActivityIndicator color={colors.white} />
-          <Text style={styles.busyText}>Chat wird komprimiert …</Text>
+          <Text style={styles.busyText}>
+            {compressing ? 'Chat wird komprimiert …' : 'Fakten und Termine werden erkannt …'}
+          </Text>
         </View>
       ) : null}
     </SafeAreaView>
   );
+}
+
+function memoryNotice(facts: number, events: number): string {
+  const parts: string[] = [];
+  if (facts > 0) parts.push(facts === 1 ? '1 Fakt' : `${facts} Fakten`);
+  if (events > 0) parts.push(events === 1 ? '1 Termin' : `${events} Termine`);
+  return parts.length ? `${parts.join(' und ')} ergänzt.` : 'Keine neuen Fakten oder Termine erkannt.';
 }
 
 function MenuItem({ label, onPress }: { label: string; onPress: () => void }) {
@@ -644,7 +817,14 @@ function makeStyles(colors: Palette) {
   },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   back: { color: colors.accent, fontSize: 34, lineHeight: 36, fontWeight: '500' },
-  title: { flex: 1, textAlign: 'center', color: colors.ink, fontSize: 18, fontWeight: '700' },
+  titleBlock: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+  },
+  title: { flexShrink: 1, textAlign: 'center', color: colors.ink, fontSize: 18, fontWeight: '700' },
   menuIcon: { color: colors.ink, fontSize: 26, fontWeight: '700' },
   banner: {
     marginHorizontal: spacing.lg,
@@ -658,6 +838,7 @@ function makeStyles(colors: Palette) {
   bannerAction: { color: colors.warningInk, fontSize: 14, fontWeight: '700' },
   messages: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
   status: { color: colors.muted, marginTop: spacing.sm },
+  notice: { color: colors.muted, marginTop: spacing.sm, lineHeight: 20 },
   error: { color: colors.danger, marginTop: spacing.sm, lineHeight: 20 },
   previewWrap: { marginHorizontal: spacing.lg, marginBottom: spacing.sm, width: 92 },
   preview: { width: 92, height: 72, borderRadius: 12, backgroundColor: colors.line },
@@ -674,11 +855,9 @@ function makeStyles(colors: Palette) {
   },
   removeText: { color: colors.white, fontSize: 12, fontWeight: '700' },
   recording: { color: colors.accent, paddingHorizontal: spacing.lg, marginBottom: spacing.xs, fontWeight: '700' },
+  styleRow: { alignItems: 'center', marginBottom: spacing.sm },
   styleChip: {
-    alignSelf: 'flex-start',
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.sm,
-    minHeight: 36,
+    minHeight: 34,
     borderRadius: 999,
     paddingHorizontal: 14,
     alignItems: 'center',
@@ -693,45 +872,41 @@ function makeStyles(colors: Palette) {
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 6,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.line,
-    backgroundColor: colors.card,
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+    backgroundColor: colors.background,
   },
-  tool: {
-    minWidth: 52,
-    minHeight: 40,
-    textAlign: 'center',
-    textAlignVertical: 'center',
-    color: colors.accent,
-    fontWeight: '700',
-    paddingTop: 10,
-  },
-  toolLive: { color: colors.danger },
-  input: {
+  inputPill: {
     flex: 1,
-    minHeight: 42,
-    maxHeight: 120,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    minHeight: 52,
+    borderRadius: 26,
     borderWidth: 1,
     borderColor: colors.line,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    backgroundColor: colors.card,
+    paddingLeft: 4,
+    paddingRight: 4,
+  },
+  input: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 120,
+    paddingHorizontal: 6,
+    paddingVertical: 10,
     color: colors.ink,
-    backgroundColor: colors.background,
     fontSize: 16,
   },
   send: {
-    minHeight: 42,
-    paddingHorizontal: 12,
-    borderRadius: 14,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 2,
   },
-  sendText: { color: colors.white, fontWeight: '700' },
   dim: { opacity: 0.45 },
   menuBackdrop: {
     position: 'absolute',

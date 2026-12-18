@@ -24,7 +24,7 @@ import { loadAppLock, saveAppLock, type ThemeMode } from '../preferences';
 import { useSettings } from '../SettingsContext';
 import { spacing, useColors, useTheme, type Palette } from '../theme';
 import type { ProviderId } from '../types';
-import { findNewerRelease, type ReleaseInfo } from '../updates';
+import { CHANGELOG, findNewerRelease, formatVersion, installedVersion, type ReleaseInfo } from '../updates';
 
 const PROVIDERS: { id: ProviderId; label: string; hint?: string }[] = [
   { id: 'groq', label: 'Groq', hint: 'Standard' },
@@ -317,10 +317,16 @@ export function SettingsScreen() {
             <Text style={styles.secondaryText}>Backup importieren</Text>
           </Pressable>
 
-          <Text style={styles.section}>App</Text>
+          <Text style={styles.section}>App-Updates</Text>
+          <View style={styles.versionCard}>
+            <Text style={styles.versionText}>
+              Installierte Version: <Text style={styles.versionValue}>{formatVersion(installedVersion())}</Text>
+            </Text>
+          </View>
           <Pressable style={styles.secondary} onPress={() => void checkUpdates()} disabled={extraBusy} accessibilityRole="button">
             <Text style={styles.secondaryText}>Nach Updates suchen</Text>
           </Pressable>
+          <PatchNotes />
           {extraBusy ? <ActivityIndicator color={colors.accent} style={styles.extraSpinner} /> : null}
           {extraMessage ? <Text style={styles.notice}>{extraMessage}</Text> : null}
           <UpdateDialog release={release} onClose={() => setRelease(null)} />
@@ -544,6 +550,79 @@ function makeStyles(colors: Palette) {
   },
   extraSpinner: { marginTop: spacing.md },
   notice: { marginTop: spacing.md, color: colors.ink, fontSize: 15, lineHeight: 21 },
+  versionCard: {
+    backgroundColor: colors.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 14,
+    marginBottom: spacing.sm,
+  },
+  versionText: { color: colors.ink, fontSize: 16, lineHeight: 22, fontWeight: '700' },
+  versionValue: { color: colors.accent, fontWeight: '700' },
+  notesCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.card,
+    marginBottom: spacing.sm,
+    overflow: 'hidden',
+  },
+  notesHeader: {
+    minHeight: 50,
+    paddingHorizontal: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  notesTitle: { flex: 1, color: colors.ink, fontSize: 16, fontWeight: '700' },
+  notesChevron: { color: colors.muted, fontSize: 18, fontWeight: '700' },
+  notesBody: { paddingHorizontal: spacing.md, paddingBottom: spacing.md, gap: spacing.sm },
+  changelogVersion: { color: colors.accent, fontSize: 14, fontWeight: '700' },
+  bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  bullet: { color: colors.accent, fontSize: 16, lineHeight: 22, fontWeight: '700' },
+  bulletText: { flex: 1, color: colors.ink, fontSize: 15, lineHeight: 22 },
 });
+}
+
+function PatchNotes() {
+  const colors = useColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const [open, setOpen] = useState(false);
+  const current = installedVersion().replace(/^v/i, '');
+
+  return (
+    <View style={styles.notesCard}>
+      <Pressable
+        style={styles.notesHeader}
+        onPress={() => setOpen((value) => !value)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+      >
+        <Text style={styles.notesTitle}>Patch Notes / Was ist neu</Text>
+        <Text style={styles.notesChevron}>{open ? '▴' : '▾'}</Text>
+      </Pressable>
+      {open ? (
+        <View style={styles.notesBody}>
+          {CHANGELOG.map((entry) => (
+            <View key={entry.version}>
+              <Text style={styles.changelogVersion}>
+                {formatVersion(entry.version)}
+                {entry.version === current ? ' · aktuell' : ''}
+              </Text>
+              {entry.notes.map((note) => (
+                <View key={note} style={styles.bulletRow}>
+                  <Text style={styles.bullet}>•</Text>
+                  <Text style={styles.bulletText}>{note}</Text>
+                </View>
+              ))}
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
 }
 

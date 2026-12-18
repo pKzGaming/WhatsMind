@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -301,9 +302,7 @@ export function HomeScreen({
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <View style={styles.brand}>
-            <View style={styles.mark}>
-              <Text style={styles.markText}>W</Text>
-            </View>
+            <Image source={require('../../assets/icon.png')} style={styles.mark} accessibilityLabel="WhatsMind" />
             <View style={styles.brandText}>
               <Text style={styles.title}>WhatsMind</Text>
               <Text style={styles.subtitle}>Sprachmemos in deutschen Text</Text>
@@ -489,14 +488,6 @@ function makeStyles(colors: Palette) {
     width: 48,
     height: 48,
     borderRadius: 16,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  markText: {
-    color: colors.white,
-    fontSize: 22,
-    fontWeight: '700',
   },
   brandText: {
     flex: 1,

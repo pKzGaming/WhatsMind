@@ -1,12 +1,20 @@
 import { useState, useMemo } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Avatar } from '../components/Avatar';
 import { ChatFormDialog } from '../components/ChatDialogs';
 import { formatStamp } from '../format';
 import { useLibrary } from '../LibraryContext';
 import { spacing, useColors, type Palette } from '../theme';
-import type { RelationshipId } from '../types';
+import {
+  relationshipLabel,
+  type AvatarChoice,
+  type BackgroundId,
+  type ProfileEntry,
+  type RelationshipId,
+} from '../types';
 
 type Props = {
   onOpenChat: (chatId: string) => void;
@@ -53,11 +61,19 @@ export function ChatListScreen({ onOpenChat }: Props) {
     );
   }
 
-  async function onCreate(name: string, context: string, relationship: RelationshipId) {
+  async function onCreate(
+    name: string,
+    context: string,
+    relationship: RelationshipId,
+    backgrounds: BackgroundId[],
+    facts: ProfileEntry[],
+    events: ProfileEntry[],
+    avatar: AvatarChoice,
+  ) {
     setBusy(true);
     setError(null);
     try {
-      const record = await createChat(name, context, relationship);
+      const record = await createChat(name, context, relationship, backgrounds, facts, events, avatar);
       setCreating(false);
       onOpenChat(record.id);
     } catch {
@@ -101,11 +117,12 @@ export function ChatListScreen({ onOpenChat }: Props) {
               onPress={() => onOpenChat(chat.id)}
               onLongPress={() => askActions(chat.id, chat.name, chat.pinned)}
             >
+              <Avatar name={chat.name} imagePath={chat.avatarPath} size={52} />
               <View style={styles.rowText}>
-                <Text style={styles.name}>
-                  {chat.pinned ? '★ ' : ''}
-                  {chat.name}
-                </Text>
+                <Text style={styles.name}>{chat.name}</Text>
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{relationshipLabel(chat.relationship)}</Text>
+                </View>
                 <Text style={styles.preview}>{chat.preview}</Text>
                 <Text style={styles.time}>{formatStamp(chat.updatedAt)}</Text>
               </View>
@@ -119,7 +136,11 @@ export function ChatListScreen({ onOpenChat }: Props) {
                 accessibilityLabel={chat.pinned ? 'Chat lösen' : 'Chat anpinnen'}
                 style={styles.trash}
               >
-                <Text style={[styles.pin, chat.pinned && styles.pinOn]}>{chat.pinned ? '★' : '☆'}</Text>
+                <Ionicons
+                  name={chat.pinned ? 'star' : 'star-outline'}
+                  size={22}
+                  color={chat.pinned ? colors.pin : colors.muted}
+                />
               </Pressable>
             </Pressable>
           ))
@@ -130,7 +151,9 @@ export function ChatListScreen({ onOpenChat }: Props) {
         title="Neuer Chat"
         confirmLabel="Anlegen"
         onCancel={() => setCreating(false)}
-        onSubmit={(name, context, relationship) => void onCreate(name, context, relationship)}
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar) =>
+          void onCreate(name, context, relationship, backgrounds, facts, events, avatar)
+        }
       />
     </SafeAreaView>
   );
@@ -177,11 +200,18 @@ function makeStyles(colors: Palette) {
   },
   rowText: { flex: 1, gap: 3 },
   name: { color: colors.ink, fontSize: 17, fontWeight: '700' },
+  badge: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.accentSoft,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginTop: 2,
+  },
+  badgeText: { color: colors.accent, fontSize: 11, fontWeight: '700' },
   preview: { color: colors.muted, fontSize: 14 },
   time: { color: colors.muted, fontSize: 12, marginTop: 2 },
   trash: { paddingVertical: 8, paddingHorizontal: 4 },
-  pin: { color: colors.muted, fontSize: 22 },
-  pinOn: { color: colors.accent },
 });
 }
 

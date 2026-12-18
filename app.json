@@ -3,7 +3,7 @@
     "name": "WhatsMind",
     "slug": "WhatsMind",
     "scheme": "whatsmind",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -15,24 +15,30 @@
       "package": "com.pkzgaming.whatsmind",
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
-        "RECORD_AUDIO",
-        "READ_MEDIA_IMAGES",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES",
         "android.permission.USE_BIOMETRIC",
-        "android.permission.USE_FINGERPRINT"
+        "android.permission.USE_FINGERPRINT",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#146C54",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#0F1115",
+        "foregroundImage": "./assets/icon.png"
       },
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/icon.png"
     },
     "extra": {
-      "githubRepo": "pKzGaming/WhatsMind"
+      "githubRepo": "pKzGaming/WhatsMind",
+      "appVersion": "1.0.1",
+      "eas": {
+        "projectId": "7483e49e-e60e-4be2-9b26-d9946bdb24c0"
+      }
     },
     "plugins": [
       "expo-dev-client",
@@ -65,7 +71,16 @@
           "photosPermission": "WhatsMind benötigt Zugriff auf deine Bilder, damit du Screenshots in einen Chat legen kannst."
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0F1115",
+          "image": "./assets/icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain"
+        }
+      ]
     ]
   }
 }

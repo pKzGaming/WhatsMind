@@ -18,7 +18,14 @@ import { HomeScreen } from './src/screens/HomeScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { deleteStoredImage, storeCompressedImage } from './src/storage';
 import { ThemeProvider, useColors, useTheme, type Palette } from './src/theme';
-import type { IncomingAudio, LocalAudio, RelationshipId } from './src/types';
+import type {
+  AvatarChoice,
+  BackgroundId,
+  IncomingAudio,
+  LocalAudio,
+  ProfileEntry,
+  RelationshipId,
+} from './src/types';
 import { findNewerRelease, type ReleaseInfo } from './src/updates';
 
 type ChatOverlay = 'none' | 'backups' | 'backup';
@@ -200,9 +207,17 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     setCreating(false);
   }
 
-  async function createAndDeliver(name: string, context: string, relationship: RelationshipId) {
+  async function createAndDeliver(
+    name: string,
+    context: string,
+    relationship: RelationshipId,
+    backgrounds: BackgroundId[],
+    facts: ProfileEntry[],
+    events: ProfileEntry[],
+    avatar: AvatarChoice,
+  ) {
     try {
-      const record = await createChat(name, context, relationship);
+      const record = await createChat(name, context, relationship, backgrounds, facts, events, avatar);
       deliverTarget(record.id);
     } catch {
       setShareNotice('Der Chat konnte nicht angelegt werden.');
@@ -303,7 +318,9 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
         title="Neuer Chat"
         confirmLabel="Anlegen"
         onCancel={() => setCreating(false)}
-        onSubmit={(name, context, relationship) => void createAndDeliver(name, context, relationship)}
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar) =>
+          void createAndDeliver(name, context, relationship, backgrounds, facts, events, avatar)
+        }
       />
       <UpdateDialog release={release} onClose={() => setRelease(null)} />
     </View>

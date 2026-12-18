@@ -6,7 +6,13 @@ import { MessageList } from '../components/MessageList';
 import { formatStamp } from '../format';
 import { listBackups, loadBackup } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
-import { relationshipLabel, type ChatBackup } from '../types';
+import {
+  backgroundLabel,
+  normalizeBackgrounds,
+  normalizeEntries,
+  relationshipLabel,
+  type ChatBackup,
+} from '../types';
 
 type ListProps = {
   chatId: string;
@@ -84,6 +90,10 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
     };
   }, [chatId, backupId]);
 
+  const facts = normalizeEntries(backup?.facts);
+  const events = normalizeEntries(backup?.events);
+  const backgrounds = normalizeBackgrounds(backup?.backgrounds);
+
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
       <Pressable onPress={onBack} accessibilityRole="button" style={styles.back}>
@@ -97,11 +107,28 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
         <ActivityIndicator color={colors.accent} style={styles.loader} />
       ) : backup ? (
         <ScrollView contentContainerStyle={styles.reader}>
-          {backup.relationship || backup.context.trim() ? (
+          {backup.relationship || backgrounds.length || facts.length || events.length || backup.context.trim() ? (
             <View style={styles.context}>
               <Text style={styles.contextLabel}>Personen-Kontext zu diesem Zeitpunkt</Text>
               {backup.relationship ? (
                 <Text style={styles.contextBody}>Beziehungsstatus: {relationshipLabel(backup.relationship)}</Text>
+              ) : null}
+              {backgrounds.length ? (
+                <Text style={styles.contextBody}>
+                  Hintergründe: {backgrounds.map((id) => backgroundLabel(id)).join(', ')}
+                </Text>
+              ) : null}
+              {facts.length ? (
+                <Text style={styles.contextBody} selectable>
+                  Wichtige Fakten:{'\n'}
+                  {facts.map((entry) => `• ${entry.text}`).join('\n')}
+                </Text>
+              ) : null}
+              {events.length ? (
+                <Text style={styles.contextBody} selectable>
+                  Termine und Ereignisse:{'\n'}
+                  {events.map((entry) => `• ${entry.text}`).join('\n')}
+                </Text>
               ) : null}
               {backup.context.trim() ? (
                 <Text style={styles.contextBody} selectable>

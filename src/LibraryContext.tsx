@@ -18,14 +18,30 @@ import {
   saveChat,
   setChatPinned,
 } from './storage';
-import type { ChatRecord, ChatSummary, RelationshipId, TranscriptRecord } from './types';
+import type {
+  AvatarChoice,
+  BackgroundId,
+  ChatRecord,
+  ChatSummary,
+  ProfileEntry,
+  RelationshipId,
+  TranscriptRecord,
+} from './types';
 
 type LibraryValue = {
   ready: boolean;
   transcripts: TranscriptRecord[];
   chats: ChatSummary[];
   addTranscript: (fileName: string, text: string) => Promise<void>;
-  createChat: (name: string, context: string, relationship: RelationshipId) => Promise<ChatRecord>;
+  createChat: (
+    name: string,
+    context: string,
+    relationship: RelationshipId,
+    backgrounds: BackgroundId[],
+    facts: ProfileEntry[],
+    events: ProfileEntry[],
+    avatar: AvatarChoice,
+  ) => Promise<ChatRecord>;
   saveChat: (record: ChatRecord) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
   setPinned: (id: string, pinned: boolean) => Promise<void>;
@@ -66,8 +82,16 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setTranscripts(next);
   }, []);
 
-  const makeChat = useCallback(async (name: string, context: string, relationship: RelationshipId) => {
-    const record = await createChat(name, context, relationship);
+  const makeChat = useCallback(async (
+    name: string,
+    context: string,
+    relationship: RelationshipId,
+    backgrounds: BackgroundId[],
+    facts: ProfileEntry[],
+    events: ProfileEntry[],
+    avatar: AvatarChoice,
+  ) => {
+    const record = await createChat(name, context, relationship, backgrounds, facts, events, avatar);
     setChats(await loadChatIndex());
     return record;
   }, []);

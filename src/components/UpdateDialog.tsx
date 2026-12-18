@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { spacing, useColors, type Palette } from '../theme';
-import type { ReleaseInfo } from '../updates';
+import { formatVersion, installedVersion, type ReleaseInfo } from '../updates';
 
 export function UpdateDialog({
   release,
@@ -20,7 +20,9 @@ export function UpdateDialog({
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <Text style={styles.title}>Neue App-Version verfügbar!</Text>
-          <Text style={styles.version}>Version {release.version}</Text>
+          <Text style={styles.version}>Installierte Version: {formatVersion(installedVersion())}</Text>
+          <Text style={[styles.version, styles.versionNew]}>Neue Version: {formatVersion(release.version)}</Text>
+          <Text style={styles.notesLabel}>Release-Notizen</Text>
           <ScrollView style={styles.notes}>
             <Text style={styles.body}>{release.notes || 'Für diese Version liegen keine Release-Notizen vor.'}</Text>
           </ScrollView>
@@ -59,7 +61,9 @@ function makeStyles(colors: Palette) {
       maxHeight: '80%',
     },
     title: { color: colors.ink, fontSize: 22, fontWeight: '700' },
-    version: { color: colors.accent, fontSize: 15, fontWeight: '700' },
+    version: { color: colors.ink, fontSize: 15, lineHeight: 22, fontWeight: '700' },
+    versionNew: { color: colors.accent },
+    notesLabel: { color: colors.accent, fontSize: 14, fontWeight: '700', marginTop: spacing.xs },
     notes: { maxHeight: 220 },
     body: { color: colors.ink, fontSize: 15, lineHeight: 22 },
     confirm: {

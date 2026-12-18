@@ -4,12 +4,18 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 
 import { createId, previewText } from './format';
 import {
+  backgroundLabel,
+  normalizeBackgrounds,
+  normalizeEntries,
   normalizeRelationship,
   relationshipLabel,
+  type AvatarChoice,
+  type BackgroundId,
   type ChatBackup,
   type ChatMessage,
   type ChatRecord,
   type ChatSummary,
+  type ProfileEntry,
   type RelationshipId,
   type TranscriptRecord,
 } from './types';
@@ -196,6 +202,9 @@ function summaryFrom(record: ChatRecord): ChatSummary {
     record.name,
     record.context,
     relationshipLabel(normalizeRelationship(record.relationship)),
+    ...normalizeBackgrounds(record.backgrounds).map((id) => backgroundLabel(id)),
+    ...normalizeEntries(record.facts).map((entry) => entry.text),
+    ...normalizeEntries(record.events).map((entry) => entry.text),
     ...record.messages.flatMap((message) => [message.text, message.imageDescription ?? '']),
   ]
     .join('\n')
@@ -204,6 +213,8 @@ function summaryFrom(record: ChatRecord): ChatSummary {
     id: record.id,
     name: record.name,
     context: record.context,
+    relationship: normalizeRelationship(record.relationship),
+    avatarPath: record.avatarPath ?? null,
     updatedAt: record.updatedAt,
     preview,
     pinned: Boolean(record.pinned),
@@ -228,6 +239,10 @@ async function readChatFile(file: File): Promise<ChatRecord | null> {
       ...parsed,
       context: parsed.context ?? '',
       relationship: normalizeRelationship(parsed.relationship),
+      backgrounds: normalizeBackgrounds(parsed.backgrounds),
+      facts: normalizeEntries(parsed.facts),
+      events: normalizeEntries(parsed.events),
+      avatarPath: typeof parsed.avatarPath === 'string' && parsed.avatarPath ? parsed.avatarPath : null,
       pinned: Boolean(parsed.pinned),
       pinnedAt: typeof parsed.pinnedAt === 'number' ? parsed.pinnedAt : null,
     };
@@ -268,6 +283,10 @@ export async function saveChat(
   const next: ChatRecord = {
     ...record,
     relationship: normalizeRelationship(record.relationship),
+    backgrounds: normalizeBackgrounds(record.backgrounds),
+    facts: normalizeEntries(record.facts),
+    events: normalizeEntries(record.events),
+    avatarPath: typeof record.avatarPath === 'string' && record.avatarPath ? record.avatarPath : null,
     pinned: Boolean(record.pinned),
     pinnedAt: record.pinnedAt ?? null,
     updatedAt: options?.touch === false ? record.updatedAt : Date.now(),
@@ -285,17 +304,37 @@ export async function setChatPinned(id: string, pinned: boolean): Promise<ChatSu
   );
 }
 
+export async function resolveAvatar(current: string | null, choice: AvatarChoice): Promise<string | null> {
+  if (choice.action === 'keep') return current;
+  if (choice.action === 'remove') {
+    await deleteStoredImage(current);
+    return null;
+  }
+  const next = await storeCompressedImage(choice.uri);
+  if (current && current !== next) await deleteStoredImage(current);
+  return next;
+}
+
 export async function createChat(
   name: string,
   context: string,
   relationship: RelationshipId = 'unspecified',
+  backgrounds: BackgroundId[] = [],
+  facts: ProfileEntry[] = [],
+  events: ProfileEntry[] = [],
+  avatar: AvatarChoice = { action: 'keep' },
 ): Promise<ChatRecord> {
   const now = Date.now();
+  const avatarPath = await resolveAvatar(null, avatar);
   const record: ChatRecord = {
     id: createId(),
     name: name.trim(),
     context: context.trim(),
     relationship: normalizeRelationship(relationship),
+    backgrounds: normalizeBackgrounds(backgrounds),
+    facts: normalizeEntries(facts),
+    events: normalizeEntries(events),
+    avatarPath,
     createdAt: now,
     updatedAt: now,
     pinned: false,
@@ -316,6 +355,7 @@ export async function deleteChat(id: string): Promise<void> {
   ensureLayout();
   const record = await loadChat(id);
   const imagePaths = new Set<string>(record ? collectImagePaths(record.messages) : []);
+  if (record?.avatarPath) imagePaths.add(record.avatarPath);
   const backups = backupDir(id);
   if (backups.exists) {
     for (const entry of backups.list()) {
@@ -344,6 +384,9 @@ export async function createBackup(record: ChatRecord): Promise<ChatBackup> {
     createdAt: Date.now(),
     context: record.context,
     relationship: normalizeRelationship(record.relationship),
+    backgrounds: normalizeBackgrounds(record.backgrounds),
+    facts: normalizeEntries(record.facts),
+    events: normalizeEntries(record.events),
     messages: record.messages,
   };
   const dir = backupDir(record.id);

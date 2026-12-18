@@ -24,38 +24,44 @@ export type Palette = {
   dangerBg: string;
   danger: string;
   white: string;
+  pin: string;
+  bubbleMine: string;
 };
 
 export const lightColors: Palette = {
-  background: '#F3EEE4',
-  ink: '#1B1914',
-  muted: '#6F675C',
-  card: '#FFFCF8',
-  line: '#E4DCCE',
-  accent: '#146C54',
-  accentPressed: '#0E5340',
-  accentSoft: '#E3F3EC',
-  warningBg: '#F8EBD8',
-  warningInk: '#6A4514',
-  dangerBg: '#F8E6E2',
-  danger: '#8E3D32',
+  background: '#F5F7FA',
+  ink: '#0F1115',
+  muted: '#5E6772',
+  card: '#FFFFFF',
+  line: '#E2E6ED',
+  accent: '#059669',
+  accentPressed: '#047857',
+  accentSoft: '#E6F7F1',
+  warningBg: '#FBF3E4',
+  warningInk: '#8A5A12',
+  dangerBg: '#FDECEC',
+  danger: '#B42318',
   white: '#FFFFFF',
+  pin: '#F59E0B',
+  bubbleMine: '#059669',
 };
 
 export const darkColors: Palette = {
-  background: '#141210',
-  ink: '#F6F1E8',
-  muted: '#B7AB9C',
-  card: '#241F1A',
-  line: '#3C342C',
-  accent: '#1F8F6E',
-  accentPressed: '#8FE0C2',
-  accentSoft: '#1B332B',
-  warningBg: '#3A2C18',
-  warningInk: '#F3D2A4',
-  dangerBg: '#3C221E',
-  danger: '#F3A89C',
+  background: '#0F1115',
+  ink: '#F4F7FB',
+  muted: '#A7B0BE',
+  card: '#181B20',
+  line: '#262A33',
+  accent: '#10B981',
+  accentPressed: '#34D399',
+  accentSoft: '#12352C',
+  warningBg: '#2C2618',
+  warningInk: '#F6D48A',
+  dangerBg: '#2C1A1A',
+  danger: '#F0A8A0',
   white: '#FFFFFF',
+  pin: '#F59E0B',
+  bubbleMine: '#10B981',
 };
 
 export const spacing = {

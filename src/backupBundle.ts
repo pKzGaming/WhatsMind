@@ -50,8 +50,9 @@ async function readBackups(): Promise<ChatBackup[]> {
 function collectImageNames(chats: ChatRecord[], backups: ChatBackup[]): string[] {
   const names = new Set<string>();
   for (const chat of chats) {
-    for (const message of chat.messages) {
-      if (message.imagePath) names.add(message.imagePath);
+    if (chat.avatarPath) names.add(chat.avatarPath);
+    for (const message of chat.messages ?? []) {
+      if (message?.imagePath) names.add(message.imagePath);
     }
   }
   for (const backup of backups) {

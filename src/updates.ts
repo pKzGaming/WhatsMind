@@ -20,8 +20,38 @@ type GithubRelease = {
 };
 
 export function installedVersion(): string {
-  return Constants.expoConfig?.version ?? '1.0.0';
+  const extra = Constants.expoConfig?.extra as { appVersion?: string } | undefined;
+  return extra?.appVersion?.trim() || Constants.expoConfig?.version || '1.0.1';
 }
+
+export function formatVersion(version: string): string {
+  const clean = version.trim().replace(/^v/i, '');
+  return clean ? `v${clean}` : 'v1.0.1';
+}
+
+export type ChangelogEntry = {
+  version: string;
+  notes: string[];
+};
+
+export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.0.1',
+    notes: [
+      'Neues Dark-Mode-Design & scharfes WhatsMind-Vektor-Logo',
+      'Profilbilder für jeden Chat auswählbar',
+      'Platzsparende Dropdown-Menüs für Beziehungsstatus & Hintergründe',
+      'Getrennte Listen für Wichtige Fakten & Termine (inkl. KI-Erkennung)',
+      'Behobener Abstand zur Android-Systemleiste im offenen Chat',
+    ],
+  },
+  {
+    version: '1.0.0',
+    notes: [
+      'Erste Version: Sprachmemos, KI-Chat, Personen-Kontext, Sicherung und App-Sperre',
+    ],
+  },
+];
 
 export function githubRepo(): string {
   const extra = Constants.expoConfig?.extra as { githubRepo?: string } | undefined;

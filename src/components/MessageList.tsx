@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as Speech from 'expo-speech';
 
@@ -66,6 +67,20 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
             onLongPress={() => setMenu(message)}
             delayLongPress={280}
           >
+            {message.role === 'assistant' && message.text.trim() ? (
+              <Pressable
+                onPress={() => speak(message)}
+                accessibilityRole="button"
+                accessibilityLabel={speakingId === message.id ? 'Vorlesen stoppen' : 'Antwort vorlesen'}
+                style={styles.speaker}
+              >
+                <Ionicons
+                  name={speakingId === message.id ? 'stop' : 'volume-high-outline'}
+                  size={16}
+                  color={colors.muted}
+                />
+              </Pressable>
+            ) : null}
             <Text style={[styles.time, mine && styles.timeMine]}>{formatStamp(message.createdAt)}</Text>
             {message.imagePath ? (
               uri ? (
@@ -78,16 +93,6 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
               <Text style={[styles.text, mine && styles.mineText]} selectable>
                 {message.text}
               </Text>
-            ) : null}
-            {message.role === 'assistant' && message.text.trim() ? (
-              <Pressable
-                onPress={() => speak(message)}
-                accessibilityRole="button"
-                accessibilityLabel={speakingId === message.id ? 'Vorlesen stoppen' : 'Antwort vorlesen'}
-                style={styles.speaker}
-              >
-                <Text style={styles.speakerText}>{speakingId === message.id ? '■' : '🔊'}</Text>
-              </Pressable>
             ) : null}
           </Pressable>
         );
@@ -154,12 +159,14 @@ function makeStyles(colors: Palette) {
       padding: spacing.md,
       gap: 6,
     },
-    mine: { alignSelf: 'flex-end', backgroundColor: colors.accent },
+    mine: { alignSelf: 'flex-end', backgroundColor: colors.bubbleMine, borderBottomRightRadius: 6 },
     theirs: {
       alignSelf: 'flex-start',
       backgroundColor: colors.card,
       borderWidth: 1,
       borderColor: colors.line,
+      borderBottomLeftRadius: 6,
+      paddingRight: 34,
     },
     time: { color: colors.muted, fontSize: 11 },
     timeMine: { color: 'rgba(255,255,255,0.82)' },
@@ -167,8 +174,7 @@ function makeStyles(colors: Palette) {
     text: { color: colors.ink, fontSize: 16, lineHeight: 23 },
     image: { width: 220, height: 160, borderRadius: 12, backgroundColor: colors.line },
     missing: { color: colors.muted, fontSize: 13 },
-    speaker: { alignSelf: 'flex-start', paddingTop: 2 },
-    speakerText: { color: colors.accent, fontSize: 13, fontWeight: '700' },
+    speaker: { position: 'absolute', top: 8, right: 8, padding: 2 },
     backdrop: {
       flex: 1,
       backgroundColor: 'rgba(20, 16, 12, 0.45)',
