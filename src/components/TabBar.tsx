@@ -3,14 +3,20 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useI18n, type MessageKey } from '../i18n';
 import { spacing, useColors, type Palette } from '../theme';
 
 export type TabId = 'memo' | 'chats' | 'settings';
 
-const TABS: { id: TabId; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { id: 'memo', label: 'Sprachmemo', icon: 'mic-outline' },
-  { id: 'chats', label: 'KI-Chat', icon: 'chatbubble-ellipses-outline' },
-  { id: 'settings', label: 'Einstellungen', icon: 'settings-outline' },
+const TABS: {
+  id: TabId;
+  label: MessageKey;
+  icon: keyof typeof Ionicons.glyphMap;
+  iconOff: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { id: 'memo', label: 'tab.memo' as MessageKey, icon: 'mic' as const, iconOff: 'mic-outline' as const },
+  { id: 'chats', label: 'tab.chats' as MessageKey, icon: 'chatbubble' as const, iconOff: 'chatbubble-outline' as const },
+  { id: 'settings', label: 'tab.settings' as MessageKey, icon: 'settings' as const, iconOff: 'settings-outline' as const },
 ];
 
 type Props = {
@@ -19,6 +25,7 @@ type Props = {
 };
 
 export function TabBar({ active, onChange }: Props) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const insets = useSafeAreaInsets();
@@ -35,8 +42,12 @@ export function TabBar({ active, onChange }: Props) {
             accessibilityRole="tab"
             accessibilityState={{ selected }}
           >
-            <Ionicons name={tab.icon} size={22} color={selected ? colors.accent : colors.muted} />
-            <Text style={[styles.label, selected && styles.labelOn]}>{tab.label}</Text>
+            <Ionicons
+              name={selected ? tab.icon : tab.iconOff}
+              size={20}
+              color={selected ? '#10B981' : '#8E95A2'}
+            />
+            <Text style={[styles.label, selected && styles.labelOn]}>{t(tab.label)}</Text>
           </Pressable>
         );
       })}
@@ -49,23 +60,26 @@ function makeStyles(colors: Palette) {
   bar: {
     flexDirection: 'row',
     backgroundColor: colors.card,
-    borderTopWidth: 1,
-    borderTopColor: colors.line,
-    paddingTop: spacing.sm,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    borderWidth: 1,
+    borderColor: '#262A33',
+    paddingTop: 6,
   },
   item: {
     flex: 1,
     alignItems: 'center',
-    gap: 6,
-    minHeight: 46,
+    justifyContent: 'center',
+    gap: 2,
+    minHeight: 42,
   },
   label: {
-    color: colors.muted,
-    fontSize: 13,
+    color: '#8E95A2',
+    fontSize: 11,
     fontWeight: '700',
   },
   labelOn: {
-    color: colors.accent,
+    color: '#10B981',
   },
 });
 }

@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { useI18n } from '../i18n';
 import { spacing, useColors, type Palette } from '../theme';
 import { formatVersion, installedVersion, type ReleaseInfo } from '../updates';
 
@@ -11,6 +12,7 @@ export function UpdateDialog({
   release: ReleaseInfo | null;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   if (!release) return null;
@@ -19,12 +21,12 @@ export function UpdateDialog({
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <Text style={styles.title}>Neue App-Version verfügbar!</Text>
-          <Text style={styles.version}>Installierte Version: {formatVersion(installedVersion())}</Text>
-          <Text style={[styles.version, styles.versionNew]}>Neue Version: {formatVersion(release.version)}</Text>
-          <Text style={styles.notesLabel}>Release-Notizen</Text>
+          <Text style={styles.title}>{t('update.title')}</Text>
+          <Text style={styles.version}>{t('update.installed', { version: formatVersion(installedVersion()) })}</Text>
+          <Text style={[styles.version, styles.versionNew]}>{t('update.available', { version: formatVersion(release.version) })}</Text>
+          <Text style={styles.notesLabel}>{t('update.notes')}</Text>
           <ScrollView style={styles.notes}>
-            <Text style={styles.body}>{release.notes || 'Für diese Version liegen keine Release-Notizen vor.'}</Text>
+            <Text style={styles.body}>{release.notes || t('update.noNotes')}</Text>
           </ScrollView>
           <Pressable
             style={styles.confirm}
@@ -34,10 +36,10 @@ export function UpdateDialog({
             }}
             accessibilityRole="button"
           >
-            <Text style={styles.confirmText}>Update herunterladen</Text>
+            <Text style={styles.confirmText}>{t('update.download')}</Text>
           </Pressable>
           <Pressable style={styles.cancel} onPress={onClose} accessibilityRole="button">
-            <Text style={styles.cancelText}>Später</Text>
+            <Text style={styles.cancelText}>{t('update.later')}</Text>
           </Pressable>
         </View>
       </View>

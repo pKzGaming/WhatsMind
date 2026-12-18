@@ -12,14 +12,12 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 
 import { completeChat } from '../chatApi';
+import { languageName, useI18n } from '../i18n';
 import { isContextLimitError, ProviderRequestError } from '../providerError';
 import { useSettings } from '../SettingsContext';
 import { compressedImageBase64 } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
 import type { ProviderId } from '../types';
-
-const ANALYSIS_PROMPT =
-  'Du analysierst nur den Schreibstil der Person, deren eigene Nachrichten du siehst. Beschreibe auf Deutsch in knappen Stichpunkten: typische Begrüßungen und Verabschiedungen, Emojis, Satzlänge, Wortwahl, ob der Ton locker oder direkt ist, Anrede und Rhythmus. Erfinde keine biografischen Fakten. Gib nur diese Stilbeschreibung aus, keine Beispielantworten und keine Zitate. Steht ein Screenshot zur Verfügung, lies nur die eigenen Nachrichten dieser Person, soweit sie von den Nachrichten der anderen Seite unterscheidbar sind.';
 
 type Props = {
   visible: boolean;
@@ -28,6 +26,7 @@ type Props = {
 };
 
 export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
+  const { t, locale } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const { settings } = useSettings();
@@ -58,15 +57,15 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
 
   async function analyze(provider: ProviderId) {
     if (!sample.trim() && !imageUri) {
-      setError('Kopiere 2–3 eigene Nachrichten oder wähle einen Screenshot.');
+      setError(t('style.needSample'));
       return;
     }
     const apiKey = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
     if (!apiKey) {
       setError(
         provider === 'groq'
-          ? 'Bitte hinterlege zuerst einen Groq API-Key.'
-          : 'Bitte hinterlege zuerst einen OpenAI API-Key.',
+          ? t('style.needGroq')
+          : t('style.needOpenai'),
       );
       return;
     }
@@ -83,7 +82,7 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
         apiKey,
         vision: Boolean(imageBase64),
         messages: [
-          { role: 'system', content: ANALYSIS_PROMPT },
+          { role: 'system', content: t('style.prompt', { language: languageName(locale, locale) }) },
           imageBase64
             ? {
                 role: 'user',
@@ -105,7 +104,7 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
         setFallbackDetail(caught.message);
         return;
       }
-      setError(caught instanceof Error ? caught.message : 'Der Schreibstil konnte nicht erkannt werden.');
+      setError(caught instanceof Error ? caught.message : t('style.failed'));
     } finally {
       setBusy(false);
     }
@@ -115,14 +114,12 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <Text style={styles.title}>Stil aus Screenshot/Text analysieren</Text>
-          <Text style={styles.lead}>
-            Kopiere 2–3 eigene Nachrichten oder lade einen Screenshot deiner eigenen Nachrichten hoch.
-          </Text>
+          <Text style={styles.title}>{t('style.title')}</Text>
+          <Text style={styles.lead}>{t('style.lead')}</Text>
           <TextInput
             value={sample}
             onChangeText={setSample}
-            placeholder="Eigene Nachrichten hier einfügen"
+            placeholder={t('style.placeholder')}
             placeholderTextColor={colors.muted}
             style={styles.input}
             multiline
@@ -131,13 +128,13 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
           />
           {imageUri ? <Image source={{ uri: imageUri }} style={styles.preview} /> : null}
           <Pressable style={styles.secondary} onPress={() => void pickImage()} disabled={busy} accessibilityRole="button">
-            <Text style={styles.secondaryText}>{imageUri ? 'Anderen Screenshot wählen' : 'Screenshot auswählen'}</Text>
+            <Text style={styles.secondaryText}>{imageUri ? t('style.replace') : t('style.pick')}</Text>
           </Pressable>
           {error ? <Text style={styles.error}>{error}</Text> : null}
           {fallbackDetail ? (
             <View style={styles.fallback}>
               <Text style={styles.fallbackText}>
-                Groq hat einen Fehler zurückgegeben. Möchtest du die Stil-Analyse stattdessen über OpenAI versuchen?
+                {t('style.fallback')}
               </Text>
               <Text style={styles.fallbackDetail}>{fallbackDetail}</Text>
               <Pressable
@@ -148,7 +145,7 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.confirmText}>Ja</Text>
+                <Text style={styles.confirmText}>{t('common.yes')}</Text>
               </Pressable>
               <Pressable
                 style={styles.cancel}
@@ -158,7 +155,7 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.cancelText}>Abbrechen</Text>
+                <Text style={styles.cancelText}>{t('common.cancel')}</Text>
               </Pressable>
             </View>
           ) : (
@@ -169,10 +166,10 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
                 disabled={busy}
                 accessibilityRole="button"
               >
-                {busy ? <ActivityIndicator color={colors.white} /> : <Text style={styles.confirmText}>Analysieren</Text>}
+                {busy ? <ActivityIndicator color={colors.white} /> : <Text style={styles.confirmText}>{t('style.analyze')}</Text>}
               </Pressable>
               <Pressable style={styles.cancel} onPress={close} disabled={busy} accessibilityRole="button">
-                <Text style={styles.cancelText}>Abbrechen</Text>
+                <Text style={styles.cancelText}>{t('common.cancel')}</Text>
               </Pressable>
             </>
           )}

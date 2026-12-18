@@ -4,6 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { formatStamp, previewText } from '../format';
+import { useI18n } from '../i18n';
 import { spacing, useColors, type Palette } from '../theme';
 import type { TranscriptRecord } from '../types';
 
@@ -14,6 +15,7 @@ type Props = {
 };
 
 export function HistoryModal({ visible, transcripts, onClose }: Props) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [selected, setSelected] = useState<TranscriptRecord | null>(null);
@@ -39,9 +41,9 @@ export function HistoryModal({ visible, transcripts, onClose }: Props) {
             onPress={selected ? () => { setSelected(null); setCopied(false); } : closeAll}
             accessibilityRole="button"
           >
-            <Text style={styles.back}>{selected ? 'Zurück' : 'Schließen'}</Text>
+            <Text style={styles.back}>{selected ? t('history.back') : t('history.close')}</Text>
           </Pressable>
-          <Text style={styles.title}>{selected ? 'Sprachmemo' : 'Verlauf'}</Text>
+          <Text style={styles.title}>{selected ? t('history.memo') : t('history.title')}</Text>
         </View>
         {selected ? (
           <ScrollView contentContainerStyle={styles.content}>
@@ -52,14 +54,14 @@ export function HistoryModal({ visible, transcripts, onClose }: Props) {
               {selected.text}
             </Text>
             <Pressable style={styles.copy} onPress={() => void copyText()} accessibilityRole="button">
-              <Text style={styles.copyText}>Text kopieren</Text>
+              <Text style={styles.copyText}>{t('history.copy')}</Text>
             </Pressable>
-            {copied ? <Text style={styles.copied}>In die Zwischenablage kopiert.</Text> : null}
+            {copied ? <Text style={styles.copied}>{t('history.copied')}</Text> : null}
           </ScrollView>
         ) : transcripts.length === 0 ? (
           <View style={styles.empty}>
             <Text style={styles.emptyText}>
-              Hier erscheinen die letzten 10 umgewandelten Sprachmemos.
+              {t('history.empty')}
             </Text>
           </View>
         ) : (

@@ -18,6 +18,7 @@ import {
   saveChat,
   setChatPinned,
 } from './storage';
+import type { ChatAudioLanguage, ChatOutputLanguage } from './languages';
 import type {
   AvatarChoice,
   BackgroundId,
@@ -41,6 +42,8 @@ type LibraryValue = {
     facts: ProfileEntry[],
     events: ProfileEntry[],
     avatar: AvatarChoice,
+    memoAudioLanguage?: ChatAudioLanguage,
+    memoOutputLanguage?: ChatOutputLanguage,
   ) => Promise<ChatRecord>;
   saveChat: (record: ChatRecord) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
@@ -90,8 +93,20 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     facts: ProfileEntry[],
     events: ProfileEntry[],
     avatar: AvatarChoice,
+    memoAudioLanguage?: ChatAudioLanguage,
+    memoOutputLanguage?: ChatOutputLanguage,
   ) => {
-    const record = await createChat(name, context, relationship, backgrounds, facts, events, avatar);
+    const record = await createChat(
+      name,
+      context,
+      relationship,
+      backgrounds,
+      facts,
+      events,
+      avatar,
+      memoAudioLanguage,
+      memoOutputLanguage,
+    );
     setChats(await loadChatIndex());
     return record;
   }, []);

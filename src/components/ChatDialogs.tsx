@@ -13,7 +13,17 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 
 import { createId } from '../format';
+import { localizeStored, useI18n } from '../i18n';
+import {
+  CHAT_AUDIO_OPTIONS,
+  CHAT_OUTPUT_OPTIONS,
+  normalizeChatAudio,
+  normalizeChatOutput,
+  type ChatAudioLanguage,
+  type ChatOutputLanguage,
+} from '../languages';
 import { imageUri } from '../storage';
+import { LanguageField } from './LanguageField';
 import { spacing, useColors, type Palette } from '../theme';
 import {
   BACKGROUNDS,
@@ -43,6 +53,8 @@ type FormProps = {
   initialFacts?: ProfileEntry[];
   initialEvents?: ProfileEntry[];
   initialAvatar?: string | null;
+  initialMemoAudio?: ChatAudioLanguage;
+  initialMemoOutput?: ChatOutputLanguage;
   nameEditable?: boolean;
   confirmLabel: string;
   onCancel: () => void;
@@ -54,6 +66,8 @@ type FormProps = {
     facts: ProfileEntry[],
     events: ProfileEntry[],
     avatar: AvatarChoice,
+    memoAudioLanguage: ChatAudioLanguage,
+    memoOutputLanguage: ChatOutputLanguage,
   ) => void;
 };
 
@@ -67,11 +81,14 @@ export function ChatFormDialog({
   initialFacts = EMPTY_ENTRIES,
   initialEvents = EMPTY_ENTRIES,
   initialAvatar = null,
+  initialMemoAudio = 'global',
+  initialMemoOutput = 'default',
   nameEditable = true,
   confirmLabel,
   onCancel,
   onSubmit,
 }: FormProps) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [name, setName] = useState(initialName);
@@ -82,7 +99,9 @@ export function ChatFormDialog({
   const [factDraft, setFactDraft] = useState('');
   const [events, setEvents] = useState<ProfileEntry[]>(initialEvents);
   const [eventDraft, setEventDraft] = useState('');
-  const [openMenu, setOpenMenu] = useState<'relationship' | 'backgrounds' | null>(null);
+  const [memoAudio, setMemoAudio] = useState<ChatAudioLanguage>(initialMemoAudio);
+  const [memoOutput, setMemoOutput] = useState<ChatOutputLanguage>(initialMemoOutput);
+  const [openMenu, setOpenMenu] = useState<'relationship' | 'backgrounds' | 'memoAudio' | 'memoOutput' | null>(null);
   const [pickedUri, setPickedUri] = useState<string | null>(null);
   const [removedAvatar, setRemovedAvatar] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +116,8 @@ export function ChatFormDialog({
     setFactDraft('');
     setEvents(normalizeEntries(initialEvents));
     setEventDraft('');
+    setMemoAudio(normalizeChatAudio(initialMemoAudio));
+    setMemoOutput(normalizeChatOutput(initialMemoOutput));
     setOpenMenu(null);
     setPickedUri(null);
     setRemovedAvatar(false);
@@ -110,6 +131,8 @@ export function ChatFormDialog({
     initialFacts,
     initialEvents,
     initialAvatar,
+    initialMemoAudio,
+    initialMemoOutput,
   ]);
 
   const avatarPreview = pickedUri || (!removedAvatar ? imageUri(initialAvatar) : null);
@@ -124,13 +147,13 @@ export function ChatFormDialog({
       setPickedUri(picked.assets[0].uri);
       setRemovedAvatar(false);
     } catch {
-      setError('Das Profilbild konnte nicht ausgewählt werden.');
+      setError(t('form.avatarFailed'));
     }
   }
 
   function submit() {
     if (nameEditable && !name.trim()) {
-      setError('Bitte gib einen Namen für den Chat ein.');
+      setError(t('form.nameRequired'));
       return;
     }
     const avatar: AvatarChoice = pickedUri
@@ -141,18 +164,28 @@ export function ChatFormDialog({
     const nextFacts = appendEntry(facts, factDraft);
     const nextEvents = appendEntry(events, eventDraft);
     if (!nextFacts || !nextEvents) return;
-    onSubmit(name.trim(), context.trim(), relationship, backgrounds, nextFacts, nextEvents, avatar);
+    onSubmit(
+      name.trim(),
+      context.trim(),
+      relationship,
+      backgrounds,
+      nextFacts,
+      nextEvents,
+      avatar,
+      memoAudio,
+      memoOutput,
+    );
   }
 
   function appendEntry(entries: ProfileEntry[], draft: string): ProfileEntry[] | null {
     const text = draft.replace(/\s+/g, ' ').trim();
     if (!text) return entries;
     if (text.length > 280) {
-      setError('Bitte formuliere den Eintrag kürzer. Längere Texte gehören ins Notizfeld.');
+      setError(t('form.entryTooLong'));
       return null;
     }
     if (entries.some((entry) => entryKey(entry.text) === entryKey(text))) {
-      setError('Dieser Eintrag steht schon in der Liste.');
+      setError(t('form.entryDuplicate'));
       return null;
     }
     return [...entries, { id: createId(), text }];
@@ -182,7 +215,7 @@ export function ChatFormDialog({
     setError(null);
   }
 
-  function toggleMenu(menu: 'relationship' | 'backgrounds') {
+  function toggleMenu(menu: 'relationship' | 'backgrounds' | 'memoAudio' | 'memoOutput') {
     setOpenMenu((current) => (current === menu ? null : menu));
   }
 
@@ -200,17 +233,17 @@ export function ChatFormDialog({
           <Text style={styles.title}>{title}</Text>
           {nameEditable ? (
             <>
-              <Text style={styles.label}>Name des Chats</Text>
+              <Text style={styles.label}>{t('form.name')}</Text>
               <TextInput
                 value={name}
                 onChangeText={setName}
-                placeholder="z. B. Lucienne"
+                placeholder={t('form.namePlaceholder')}
                 placeholderTextColor={colors.muted}
                 style={styles.input}
               />
             </>
           ) : null}
-          <Text style={styles.label}>Profilbild (optional)</Text>
+          <Text style={styles.label}>{t('form.avatar')}</Text>
           <View style={styles.avatarRow}>
             {avatarPreview ? (
               <Image source={{ uri: avatarPreview }} style={styles.avatar} />
@@ -221,7 +254,7 @@ export function ChatFormDialog({
             )}
             <View style={styles.avatarActions}>
               <Pressable style={styles.avatarButton} onPress={() => void pickAvatar()} accessibilityRole="button">
-                <Text style={styles.avatarButtonText}>Profilbild wählen</Text>
+                <Text style={styles.avatarButtonText}>{t('form.pickAvatar')}</Text>
               </Pressable>
               {avatarPreview ? (
                 <Pressable
@@ -231,12 +264,12 @@ export function ChatFormDialog({
                   }}
                   accessibilityRole="button"
                 >
-                  <Text style={styles.avatarRemove}>Profilbild entfernen</Text>
+                  <Text style={styles.avatarRemove}>{t('form.removeAvatar')}</Text>
                 </Pressable>
               ) : null}
             </View>
           </View>
-          <Text style={styles.label}>Beziehungsstatus</Text>
+          <Text style={styles.label}>{t('form.relationship')}</Text>
           <Dropdown
             styles={styles}
             colors={colors}
@@ -263,7 +296,31 @@ export function ChatFormDialog({
               );
             })}
           </Dropdown>
-          <Text style={styles.label}>Besondere Hintergründe & Bedürfnisse</Text>
+          <View style={styles.languageBlock}>
+            <LanguageField
+              label={t('form.audio')}
+              selectedId={memoAudio}
+              open={openMenu === 'memoAudio'}
+              options={CHAT_AUDIO_OPTIONS}
+              onToggle={() => toggleMenu('memoAudio')}
+              onSelect={(id) => {
+                setMemoAudio(normalizeChatAudio(id));
+                setOpenMenu(null);
+              }}
+            />
+            <LanguageField
+              label={t('form.output')}
+              selectedId={memoOutput}
+              open={openMenu === 'memoOutput'}
+              options={CHAT_OUTPUT_OPTIONS}
+              onToggle={() => toggleMenu('memoOutput')}
+              onSelect={(id) => {
+                setMemoOutput(normalizeChatOutput(id));
+                setOpenMenu(null);
+              }}
+            />
+          </View>
+          <Text style={styles.label}>{t('form.backgrounds')}</Text>
           <Dropdown
             styles={styles}
             colors={colors}
@@ -289,13 +346,13 @@ export function ChatFormDialog({
               );
             })}
           </Dropdown>
-          <Text style={styles.label}>Wichtige Fakten</Text>
+          <Text style={styles.label}>{t('form.facts')}</Text>
           <EntryComposer
             styles={styles}
             colors={colors}
             value={factDraft}
-            placeholder="Neuen Fakt eingeben (z. B. Vorlieben, Trigger)..."
-            addLabel="Fakt hinzufügen"
+            placeholder={t('form.factPlaceholder')}
+            addLabel={t('form.addFact')}
             onChange={setFactDraft}
             onAdd={addFact}
           />
@@ -303,17 +360,17 @@ export function ChatFormDialog({
             styles={styles}
             colors={colors}
             entries={facts}
-            emptyLabel="Noch keine Fakten."
-            removeLabel="Fakt löschen"
+            emptyLabel={t('form.noFacts')}
+            removeLabel={t('form.removeFact')}
             onRemove={(id) => setFacts((current) => current.filter((entry) => entry.id !== id))}
           />
-          <Text style={styles.label}>Termine & Ereignisse</Text>
+          <Text style={styles.label}>{t('form.events')}</Text>
           <EntryComposer
             styles={styles}
             colors={colors}
             value={eventDraft}
-            placeholder="Neuen Termin eingeben (z. B. Arzttermin am Freitag)..."
-            addLabel="Termin hinzufügen"
+            placeholder={t('form.eventPlaceholder')}
+            addLabel={t('form.addEvent')}
             onChange={setEventDraft}
             onAdd={addEvent}
           />
@@ -322,15 +379,15 @@ export function ChatFormDialog({
             colors={colors}
             entries={events}
             calendar
-            emptyLabel="Noch keine Termine."
-            removeLabel="Termin löschen"
+            emptyLabel={t('form.noEvents')}
+            removeLabel={t('form.removeEvent')}
             onRemove={(id) => setEvents((current) => current.filter((entry) => entry.id !== id))}
           />
-          <Text style={styles.label}>Eigene Notizen (optional)</Text>
+          <Text style={styles.label}>{t('form.notes')}</Text>
           <TextInput
             value={context}
             onChangeText={setContext}
-            placeholder="Besonderheiten, Kommunikationsstil, worauf die KI achten soll"
+            placeholder={t('form.notesPlaceholder')}
             placeholderTextColor={colors.muted}
             style={[styles.input, styles.multiline]}
             multiline
@@ -339,7 +396,7 @@ export function ChatFormDialog({
           {error ? <Text style={styles.error}>{error}</Text> : null}
           <View style={styles.actions}>
             <Pressable style={styles.cancel} onPress={onCancel} accessibilityRole="button">
-              <Text style={styles.cancelText}>Abbrechen</Text>
+              <Text style={styles.cancelText}>{t('common.cancel')}</Text>
             </Pressable>
             <Pressable style={styles.confirm} onPress={submit} accessibilityRole="button">
               <Text style={styles.confirmText}>{confirmLabel}</Text>
@@ -362,6 +419,7 @@ type PickerProps = {
 };
 
 export function ChatPickerDialog({ visible, title, chats, onSelect, onCreate, onCancel }: PickerProps) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   return (
@@ -371,21 +429,21 @@ export function ChatPickerDialog({ visible, title, chats, onSelect, onCreate, on
           <Text style={styles.title}>{title}</Text>
           <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
             {chats.length === 0 ? (
-              <Text style={styles.empty}>Noch kein Chat vorhanden.</Text>
+              <Text style={styles.empty}>{t('form.noChats')}</Text>
             ) : (
               chats.map((chat) => (
                 <Pressable key={chat.id} style={styles.chatRow} onPress={() => onSelect(chat.id)}>
                   <Text style={styles.chatName}>{chat.name}</Text>
-                  <Text style={styles.chatPreview}>{chat.preview}</Text>
+                  <Text style={styles.chatPreview}>{localizeStored(chat.preview)}</Text>
                 </Pressable>
               ))
             )}
           </ScrollView>
           <Pressable style={styles.create} onPress={onCreate} accessibilityRole="button">
-            <Text style={styles.confirmText}>+ Neuer Chat</Text>
+            <Text style={styles.confirmText}>{t('chat.new')}</Text>
           </Pressable>
           <Pressable style={styles.cancelWide} onPress={onCancel} accessibilityRole="button">
-            <Text style={styles.cancelText}>Abbrechen</Text>
+            <Text style={styles.cancelText}>{t('common.cancel')}</Text>
           </Pressable>
         </View>
       </View>
@@ -545,6 +603,7 @@ function makeStyles(colors: Palette) {
   },
   avatarButtonText: { color: colors.ink, fontWeight: '700' },
   avatarRemove: { color: colors.danger, fontWeight: '700', fontSize: 14 },
+  languageBlock: { marginTop: spacing.md, gap: spacing.sm },
   select: {
     minHeight: 48,
     borderWidth: 1,

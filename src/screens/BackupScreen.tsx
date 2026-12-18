@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { MessageList } from '../components/MessageList';
 import { formatStamp } from '../format';
+import { useI18n } from '../i18n';
 import { listBackups, loadBackup } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
 import {
@@ -21,6 +22,7 @@ type ListProps = {
 };
 
 export function BackupListScreen({ chatId, onBack, onOpen }: ListProps) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [backups, setBackups] = useState<ChatBackup[]>([]);
@@ -43,19 +45,19 @@ export function BackupListScreen({ chatId, onBack, onOpen }: ListProps) {
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
       <Pressable onPress={onBack} accessibilityRole="button" style={styles.back}>
-        <Text style={styles.backText}>‹ Zurück</Text>
+        <Text style={styles.backText}>{t('backup.back')}</Text>
       </Pressable>
-      <Text style={styles.title}>Backups</Text>
+      <Text style={styles.title}>{t('backup.title')}</Text>
       {loading ? (
         <ActivityIndicator color={colors.accent} style={styles.loader} />
       ) : backups.length === 0 ? (
-        <Text style={styles.empty}>Für diesen Chat gibt es noch kein Backup.</Text>
+        <Text style={styles.empty}>{t('backup.empty')}</Text>
       ) : (
         <ScrollView contentContainerStyle={styles.list}>
           {backups.map((backup) => (
             <Pressable key={backup.id} style={styles.row} onPress={() => onOpen(backup.id)}>
-              <Text style={styles.rowTitle}>Backup vom {formatStamp(backup.createdAt)}</Text>
-              <Text style={styles.rowMeta}>{backup.messages.length} Einträge · nur lesen</Text>
+              <Text style={styles.rowTitle}>{t('backup.row', { date: formatStamp(backup.createdAt) })}</Text>
+              <Text style={styles.rowMeta}>{t('backup.meta', { count: backup.messages.length })}</Text>
             </Pressable>
           ))}
         </ScrollView>
@@ -71,6 +73,7 @@ type ReaderProps = {
 };
 
 export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [backup, setBackup] = useState<ChatBackup | null>(null);
@@ -97,36 +100,36 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
       <Pressable onPress={onBack} accessibilityRole="button" style={styles.back}>
-        <Text style={styles.backText}>‹ Zurück</Text>
+        <Text style={styles.backText}>{t('backup.back')}</Text>
       </Pressable>
       <Text style={styles.title}>
-        {backup ? `Backup vom ${formatStamp(backup.createdAt)}` : 'Backup'}
+        {backup ? t('backup.row', { date: formatStamp(backup.createdAt) }) : t('backup.fallback')}
       </Text>
-      <Text style={styles.notice}>Schreibgeschützte Ansicht. Der aktuelle Chat bleibt unverändert.</Text>
+      <Text style={styles.notice}>{t('backup.readonly')}</Text>
       {loading ? (
         <ActivityIndicator color={colors.accent} style={styles.loader} />
       ) : backup ? (
         <ScrollView contentContainerStyle={styles.reader}>
           {backup.relationship || backgrounds.length || facts.length || events.length || backup.context.trim() ? (
             <View style={styles.context}>
-              <Text style={styles.contextLabel}>Personen-Kontext zu diesem Zeitpunkt</Text>
+              <Text style={styles.contextLabel}>{t('backup.context')}</Text>
               {backup.relationship ? (
-                <Text style={styles.contextBody}>Beziehungsstatus: {relationshipLabel(backup.relationship)}</Text>
+                <Text style={styles.contextBody}>{t('backup.relationship', { value: relationshipLabel(backup.relationship) })}</Text>
               ) : null}
               {backgrounds.length ? (
                 <Text style={styles.contextBody}>
-                  Hintergründe: {backgrounds.map((id) => backgroundLabel(id)).join(', ')}
+                  {t('backup.backgrounds', { value: backgrounds.map((id) => backgroundLabel(id)).join(', ') })}
                 </Text>
               ) : null}
               {facts.length ? (
                 <Text style={styles.contextBody} selectable>
-                  Wichtige Fakten:{'\n'}
+                  {t('backup.facts')}{'\n'}
                   {facts.map((entry) => `• ${entry.text}`).join('\n')}
                 </Text>
               ) : null}
               {events.length ? (
                 <Text style={styles.contextBody} selectable>
-                  Termine und Ereignisse:{'\n'}
+                  {t('backup.events')}{'\n'}
                   {events.map((entry) => `• ${entry.text}`).join('\n')}
                 </Text>
               ) : null}

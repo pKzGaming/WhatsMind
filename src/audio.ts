@@ -1,4 +1,9 @@
+import * as FileSystem from 'expo-file-system/legacy';
+
+import { tf } from './i18n';
 import type { LocalAudio, UploadPart } from './types';
+
+export const AUDIO_DOCUMENT_TYPES = ['audio/*', 'application/ogg'] as const;
 
 const MAX_BYTES = 25 * 1024 * 1024;
 
@@ -8,6 +13,29 @@ const EXTENSION_MIME: Record<string, string> = {
   '.mp3': 'audio/mpeg',
   '.m4a': 'audio/mp4',
 };
+
+function cacheExtension(name: string, uri: string): string {
+  const fromUri = extensionOf(uri.split('?')[0]);
+  const fromName = extensionOf(name);
+  if (fromUri === '.opus' || fromName === '.opus') return '.ogg';
+  return fromName || fromUri || '.m4a';
+}
+
+export async function discardCachedAudio(files: LocalAudio[]): Promise<void> {
+  await Promise.all(
+    files.map((file) => FileSystem.deleteAsync(file.uri, { idempotent: true }).catch(() => undefined)),
+  );
+}
+
+export async function copyAudioToCache(file: LocalAudio): Promise<LocalAudio> {
+  const cache = FileSystem.cacheDirectory;
+  if (!cache) return file;
+  const extension = cacheExtension(file.name, file.uri);
+  const target = `${cache}whatsmind-attach-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${extension}`;
+  await FileSystem.copyAsync({ from: file.uri, to: target });
+  const name = extensionOf(file.name) === '.opus' ? `${file.name.replace(/\.[a-z0-9]+$/i, '')}.ogg` : file.name;
+  return { ...file, uri: target, name: name || `sprachnachricht${extension}` };
+}
 
 export function extensionOf(name: string): string {
   const match = /\.[a-z0-9]+$/i.exec(name.trim());
@@ -54,7 +82,7 @@ function baseName(name: string): string {
 
 export function toUploadPart(file: LocalAudio): UploadPart {
   if (file.size != null && file.size > MAX_BYTES) {
-    throw new Error('Die Datei ist größer als 25 MB. Die Umwandlung akzeptiert höchstens 25 MB.');
+    throw new Error(tf('error.audioTooBig'));
   }
 
   const extension = extensionOf(file.name);
@@ -83,5 +111,5 @@ export function toUploadPart(file: LocalAudio): UploadPart {
     return { uri: file.uri, name: `${baseName(file.name)}.m4a`, mimeType: 'audio/mp4' };
   }
 
-  throw new Error('Dieses Format wird nicht unterstützt. Erlaubt sind .opus, .ogg, .mp3 und .m4a.');
+  throw new Error(tf('error.audioFormat'));
 }

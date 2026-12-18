@@ -1,9 +1,11 @@
+import { activeLocale } from './i18n';
+
 export function createId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function formatStamp(value: number): string {
-  return new Intl.DateTimeFormat('de-DE', {
+  return new Intl.DateTimeFormat(activeLocale() === 'en' ? 'en-US' : 'de-DE', {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(value));

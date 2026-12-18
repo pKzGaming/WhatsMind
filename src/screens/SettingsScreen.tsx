@@ -1,7 +1,6 @@
 import { useEffect, useState, useMemo } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -17,8 +16,10 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { exportBackup, importBackup } from '../backupBundle';
+import { ChoiceDialog } from '../components/ChoiceDialog';
 import { StyleAnalysisDialog } from '../components/StyleAnalysisDialog';
 import { UpdateDialog } from '../components/UpdateDialog';
+import { useI18n, type MessageKey } from '../i18n';
 import { useLibrary } from '../LibraryContext';
 import { loadAppLock, saveAppLock, type ThemeMode } from '../preferences';
 import { useSettings } from '../SettingsContext';
@@ -26,18 +27,25 @@ import { spacing, useColors, useTheme, type Palette } from '../theme';
 import type { ProviderId } from '../types';
 import { CHANGELOG, findNewerRelease, formatVersion, installedVersion, type ReleaseInfo } from '../updates';
 
-const PROVIDERS: { id: ProviderId; label: string; hint?: string }[] = [
-  { id: 'groq', label: 'Groq', hint: 'Standard' },
+const PROVIDERS: { id: ProviderId; label: string; hint?: MessageKey }[] = [
+  { id: 'groq', label: 'Groq', hint: 'common.standard' },
   { id: 'openai', label: 'OpenAI' },
 ];
 
-const THEMES: { id: ThemeMode; label: string }[] = [
-  { id: 'light', label: 'Hell' },
-  { id: 'dark', label: 'Dunkel' },
-  { id: 'system', label: 'System' },
+const THEMES: { id: ThemeMode; label: MessageKey }[] = [
+  { id: 'light', label: 'settings.themeLight' },
+  { id: 'dark', label: 'settings.themeDark' },
+  { id: 'system', label: 'settings.themeSystem' },
+];
+
+const APP_LANGUAGES: { id: 'system' | 'de' | 'en'; label: MessageKey }[] = [
+  { id: 'system', label: 'settings.languageSystem' },
+  { id: 'de', label: 'settings.languageGerman' },
+  { id: 'en', label: 'settings.languageEnglish' },
 ];
 
 export function SettingsScreen() {
+  const { t, preference, setPreference } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const { settings, saveSettings } = useSettings();
@@ -57,6 +65,7 @@ export function SettingsScreen() {
   const [extraBusy, setExtraBusy] = useState(false);
   const [extraMessage, setExtraMessage] = useState<string | null>(null);
   const [release, setRelease] = useState<ReleaseInfo | null>(null);
+  const [importUri, setImportUri] = useState<string | null>(null);
 
   useEffect(() => {
     void loadAppLock().then(setAppLock);
@@ -67,10 +76,17 @@ export function SettingsScreen() {
     setSaved(false);
     setError(null);
     try {
-      await saveSettings({ groqApiKey, openaiApiKey, provider, writingStyle });
+      await saveSettings({
+        groqApiKey,
+        openaiApiKey,
+        provider,
+        writingStyle,
+        audioLanguage: settings.audioLanguage,
+        outputLanguage: settings.outputLanguage,
+      });
       setSaved(true);
     } catch {
-      setError('Die Einstellungen konnten nicht gespeichert werden.');
+      setError(t('settings.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -81,10 +97,17 @@ export function SettingsScreen() {
     setSaved(false);
     setError(null);
     try {
-      await saveSettings({ groqApiKey, openaiApiKey, provider, writingStyle: description });
+      await saveSettings({
+        groqApiKey,
+        openaiApiKey,
+        provider,
+        writingStyle: description,
+        audioLanguage: settings.audioLanguage,
+        outputLanguage: settings.outputLanguage,
+      });
       setSaved(true);
     } catch {
-      setError('Der Schreibstil konnte nicht gespeichert werden.');
+      setError(t('settings.styleSaveFailed'));
     }
   }
 
@@ -97,15 +120,15 @@ export function SettingsScreen() {
     }
     try {
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'App-Sperre aktivieren',
-        cancelLabel: 'Abbrechen',
+        promptMessage: t('settings.lockPrompt'),
+        cancelLabel: t('common.cancel'),
         disableDeviceFallback: false,
       });
       if (!result.success) return;
       await saveAppLock(true);
       setAppLock(true);
     } catch {
-      setExtraMessage('Fingerabdruck oder Geräte-PIN ist auf diesem Gerät nicht verfügbar.');
+      setExtraMessage(t('settings.lockUnavailable'));
     }
   }
 
@@ -117,7 +140,7 @@ export function SettingsScreen() {
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : '';
       if (!/cancel|dismiss|abgebrochen/i.test(message)) {
-        setExtraMessage(message || 'Das Backup konnte nicht erstellt werden.');
+        setExtraMessage(message || t('settings.exportFailed'));
       }
     } finally {
       setExtraBusy(false);
@@ -131,33 +154,24 @@ export function SettingsScreen() {
       multiple: false,
     });
     if (picked.canceled || !picked.assets[0]) return;
-    const uri = picked.assets[0].uri;
-    Alert.alert(
-      'Backup importieren',
-      'Die aktuellen Chats, Steckbriefe, Verläufe und Bilder auf diesem Gerät werden ersetzt.',
-      [
-        { text: 'Abbrechen', style: 'cancel' },
-        {
-          text: 'Importieren',
-          style: 'destructive',
-          onPress: () => {
-            void (async () => {
-              setExtraBusy(true);
-              setExtraMessage(null);
-              try {
-                await importBackup(uri);
-                await reload();
-                setExtraMessage('Backup wurde importiert.');
-              } catch (caught) {
-                setExtraMessage(caught instanceof Error ? caught.message : 'Das Backup konnte nicht gelesen werden.');
-              } finally {
-                setExtraBusy(false);
-              }
-            })();
-          },
-        },
-      ],
-    );
+    setImportUri(picked.assets[0].uri);
+  }
+
+  async function confirmImport() {
+    const uri = importUri;
+    setImportUri(null);
+    if (!uri) return;
+    setExtraBusy(true);
+    setExtraMessage(null);
+    try {
+      await importBackup(uri);
+      await reload();
+      setExtraMessage(t('settings.imported'));
+    } catch (caught) {
+      setExtraMessage(caught instanceof Error ? caught.message : t('settings.importFailed'));
+    } finally {
+      setExtraBusy(false);
+    }
   }
 
   async function checkUpdates() {
@@ -165,10 +179,10 @@ export function SettingsScreen() {
     setExtraMessage(null);
     try {
       const found = await findNewerRelease();
-      if (!found) setExtraMessage('Du verwendest bereits die aktuelle Version.');
+      if (!found) setExtraMessage(t('settings.upToDate'));
       else setRelease(found);
     } catch (caught) {
-      setExtraMessage(caught instanceof Error ? caught.message : 'Die Update-Prüfung ist fehlgeschlagen.');
+      setExtraMessage(caught instanceof Error ? caught.message : t('settings.updateFailed'));
     } finally {
       setExtraBusy(false);
     }
@@ -184,12 +198,10 @@ export function SettingsScreen() {
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
         >
-          <Text style={styles.title}>Einstellungen</Text>
-          <Text style={styles.lead}>
-            Die API-Keys bleiben verschlüsselt auf diesem Gerät. Der gewählte Dienst gilt für Sprachmemos und den KI-Chat.
-          </Text>
+          <Text style={styles.title}>{t('settings.title')}</Text>
+          <Text style={styles.lead}>{t('settings.lead')}</Text>
 
-          <Text style={styles.section}>Aktiver Dienst</Text>
+          <Text style={styles.section}>{t('settings.provider')}</Text>
           <View style={styles.segment}>
             {PROVIDERS.map((item) => {
               const selected = provider === item.id;
@@ -209,7 +221,7 @@ export function SettingsScreen() {
                   </Text>
                   {item.hint ? (
                     <Text style={[styles.segmentHint, selected && styles.segmentLabelOn]}>
-                      {item.hint}
+                      {t(item.hint)}
                     </Text>
                   ) : null}
                 </Pressable>
@@ -218,7 +230,7 @@ export function SettingsScreen() {
           </View>
 
           <Field
-            label="Groq API-Key"
+            label={t('settings.groqKey')}
             value={groqApiKey}
             placeholder="gsk_..."
             hidden={!showGroq}
@@ -229,7 +241,7 @@ export function SettingsScreen() {
             }}
           />
           <Field
-            label="OpenAI API-Key"
+            label={t('settings.openaiKey')}
             value={openaiApiKey}
             placeholder="sk-..."
             hidden={!showOpenai}
@@ -241,7 +253,7 @@ export function SettingsScreen() {
           />
 
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          {saved ? <Text style={styles.saved}>Gespeichert</Text> : null}
+          {saved ? <Text style={styles.saved}>{t('settings.saved')}</Text> : null}
 
           <Pressable
             style={({ pressed }) => [styles.save, pressed && styles.savePressed, saving && styles.disabled]}
@@ -252,21 +264,19 @@ export function SettingsScreen() {
             {saving ? (
               <ActivityIndicator color={colors.white} />
             ) : (
-              <Text style={styles.saveText}>Speichern</Text>
+              <Text style={styles.saveText}>{t('common.save')}</Text>
             )}
           </Pressable>
 
-          <Text style={styles.section}>Mein persönlicher Schreibstil</Text>
-          <Text style={styles.lead}>
-            Beschreibe Begrüßungen, Emojis, Satzlänge und ob du locker oder direkt schreibst. Im Chat gilt das, solange „Mein Stil“ auf AN steht.
-          </Text>
+          <Text style={styles.section}>{t('settings.style')}</Text>
+          <Text style={styles.lead}>{t('settings.styleLead')}</Text>
           <TextInput
             value={writingStyle}
             onChangeText={(value) => {
               setWritingStyle(value);
               setSaved(false);
             }}
-            placeholder="Zum Beispiel: kurz und locker, oft „hey“, wenige Punkte, Emojis sparsam, direkt ohne Floskeln."
+            placeholder={t('settings.stylePlaceholder')}
             placeholderTextColor={colors.muted}
             style={styles.styleInput}
             multiline
@@ -277,12 +287,12 @@ export function SettingsScreen() {
             }}
           />
           <Pressable style={styles.secondary} onPress={() => setAnalyzingStyle(true)} accessibilityRole="button">
-            <Text style={styles.secondaryText}>Stil aus Screenshot/Text analysieren</Text>
+            <Text style={styles.secondaryText}>{t('settings.analyze')}</Text>
           </Pressable>
 
-          <Text style={styles.section}>Schutz</Text>
+          <Text style={styles.section}>{t('settings.protection')}</Text>
           <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>App mit Fingerabdruck / Geräte-PIN schützen</Text>
+            <Text style={styles.switchLabel}>{t('settings.lock')}</Text>
             <Switch
               value={appLock}
               onValueChange={(value) => void toggleLock(value)}
@@ -291,7 +301,7 @@ export function SettingsScreen() {
             />
           </View>
 
-          <Text style={styles.section}>Design</Text>
+          <Text style={styles.section}>{t('settings.design')}</Text>
           <View style={styles.segment}>
             {THEMES.map((item) => {
               const selected = mode === item.id;
@@ -303,32 +313,60 @@ export function SettingsScreen() {
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
                 >
-                  <Text style={[styles.segmentLabel, selected && styles.segmentLabelOn]}>{item.label}</Text>
+                  <Text style={[styles.segmentLabel, selected && styles.segmentLabelOn]}>{t(item.label)}</Text>
                 </Pressable>
               );
             })}
           </View>
 
-          <Text style={styles.section}>Daten-Sicherung</Text>
+          <Text style={styles.section}>{t('settings.language')}</Text>
+          <View style={styles.segment}>
+            {APP_LANGUAGES.map((item) => {
+              const selected = preference === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  style={[styles.segmentItem, selected && styles.segmentItemOn]}
+                  onPress={() => setPreference(item.id)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                >
+                  <Text style={[styles.segmentLabel, selected && styles.segmentLabelOn]}>{t(item.label)}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={styles.section}>{t('settings.data')}</Text>
           <Pressable style={styles.secondary} onPress={() => void runExport()} disabled={extraBusy} accessibilityRole="button">
-            <Text style={styles.secondaryText}>Gesamtes Backup exportieren</Text>
+            <Text style={styles.secondaryText}>{t('settings.export')}</Text>
           </Pressable>
           <Pressable style={styles.secondary} onPress={() => void runImport()} disabled={extraBusy} accessibilityRole="button">
-            <Text style={styles.secondaryText}>Backup importieren</Text>
+            <Text style={styles.secondaryText}>{t('settings.import')}</Text>
           </Pressable>
 
-          <Text style={styles.section}>App-Updates</Text>
+          <Text style={styles.section}>{t('settings.updates')}</Text>
           <View style={styles.versionCard}>
             <Text style={styles.versionText}>
-              Installierte Version: <Text style={styles.versionValue}>{formatVersion(installedVersion())}</Text>
+              {t('settings.installed')} <Text style={styles.versionValue}>{formatVersion(installedVersion())}</Text>
             </Text>
           </View>
           <Pressable style={styles.secondary} onPress={() => void checkUpdates()} disabled={extraBusy} accessibilityRole="button">
-            <Text style={styles.secondaryText}>Nach Updates suchen</Text>
+            <Text style={styles.secondaryText}>{t('settings.check')}</Text>
           </Pressable>
           <PatchNotes />
           {extraBusy ? <ActivityIndicator color={colors.accent} style={styles.extraSpinner} /> : null}
           {extraMessage ? <Text style={styles.notice}>{extraMessage}</Text> : null}
+          <ChoiceDialog
+            visible={importUri != null}
+            destructive
+            message={t('settings.importTitle')}
+            detail={t('settings.importDetail')}
+            confirmLabel={t('settings.importAction')}
+            cancelLabel={t('common.cancel')}
+            onCancel={() => setImportUri(null)}
+            onConfirm={() => void confirmImport()}
+          />
           <UpdateDialog release={release} onClose={() => setRelease(null)} />
           <StyleAnalysisDialog
             visible={analyzingStyle}
@@ -356,6 +394,7 @@ function Field({
   onChange: (value: string) => void;
   onToggle: () => void;
 }) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   return (
@@ -373,7 +412,7 @@ function Field({
           style={styles.input}
         />
         <Pressable onPress={onToggle} accessibilityRole="button" style={styles.reveal}>
-          <Text style={styles.revealText}>{hidden ? 'Anzeigen' : 'Verbergen'}</Text>
+          <Text style={styles.revealText}>{hidden ? t('settings.show') : t('settings.hide')}</Text>
         </Pressable>
       </View>
     </View>
@@ -588,6 +627,7 @@ function makeStyles(colors: Palette) {
 }
 
 function PatchNotes() {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [open, setOpen] = useState(false);
@@ -601,7 +641,7 @@ function PatchNotes() {
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
       >
-        <Text style={styles.notesTitle}>Patch Notes / Was ist neu</Text>
+        <Text style={styles.notesTitle}>{t('settings.patchNotes')}</Text>
         <Text style={styles.notesChevron}>{open ? '▴' : '▾'}</Text>
       </Pressable>
       {open ? (
@@ -610,12 +650,12 @@ function PatchNotes() {
             <View key={entry.version}>
               <Text style={styles.changelogVersion}>
                 {formatVersion(entry.version)}
-                {entry.version === current ? ' · aktuell' : ''}
+                {entry.version === current ? ` · ${t('settings.current')}` : ''}
               </Text>
               {entry.notes.map((note) => (
                 <View key={note} style={styles.bulletRow}>
                   <Text style={styles.bullet}>•</Text>
-                  <Text style={styles.bulletText}>{note}</Text>
+                  <Text style={styles.bulletText}>{t(note as MessageKey)}</Text>
                 </View>
               ))}
             </View>

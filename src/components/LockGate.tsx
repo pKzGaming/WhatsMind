@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 
+import { useI18n } from '../i18n';
 import { loadAppLock } from '../preferences';
 import { spacing, useColors, type Palette } from '../theme';
 
 export function LockGate({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [locked, setLocked] = useState<boolean | null>(null);
@@ -30,8 +32,8 @@ export function LockGate({ children }: { children: ReactNode }) {
     setLock(true);
     try {
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'WhatsMind entsperren',
-        cancelLabel: 'Abbrechen',
+        promptMessage: t('lock.prompt'),
+        cancelLabel: t('common.cancel'),
         disableDeviceFallback: false,
       });
       if (result.success) {
@@ -39,11 +41,11 @@ export function LockGate({ children }: { children: ReactNode }) {
         setError(null);
       } else {
         setLock(true);
-        setError('Die Entsperrung wurde abgebrochen.');
+        setError(t('lock.cancelled'));
       }
     } catch {
       setLock(true);
-      setError('Die Gerätesperre konnte nicht abgefragt werden.');
+      setError(t('lock.failed'));
     } finally {
       prompting.current = false;
     }
@@ -77,11 +79,11 @@ export function LockGate({ children }: { children: ReactNode }) {
 
   return (
     <View style={styles.screen}>
-      <Text style={styles.title}>WhatsMind ist gesperrt</Text>
-      <Text style={styles.body}>Zum Weiterarbeiten Fingerabdruck oder Geräte-PIN bestätigen.</Text>
+      <Text style={styles.title}>{t('lock.title')}</Text>
+      <Text style={styles.body}>{t('lock.body')}</Text>
       {error ? <Text style={styles.error}>{error}</Text> : null}
       <Pressable style={styles.button} onPress={() => void unlock()} accessibilityRole="button">
-        <Text style={styles.buttonText}>Entsperren</Text>
+        <Text style={styles.buttonText}>{t('lock.unlock')}</Text>
       </Pressable>
     </View>
   );

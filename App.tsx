@@ -4,7 +4,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useShareIntent, type ShareIntent } from 'expo-share-intent';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { guessName, isSharedAudio, isSharedImage } from './src/audio';
+import { copyAudioToCache, discardCachedAudio, guessName, isSharedAudio, isSharedImage } from './src/audio';
+import { AppSheet } from './src/components/AppSheet';
 import { ChatFormDialog, ChatPickerDialog } from './src/components/ChatDialogs';
 import { LockGate } from './src/components/LockGate';
 import { TabBar, type TabId } from './src/components/TabBar';
@@ -17,7 +18,9 @@ import { ChatThreadScreen } from './src/screens/ChatThreadScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { deleteStoredImage, storeCompressedImage } from './src/storage';
+import { I18nProvider, useI18n } from './src/i18n';
 import { ThemeProvider, useColors, useTheme, type Palette } from './src/theme';
+import type { ChatAudioLanguage, ChatOutputLanguage } from './src/languages';
 import type {
   AvatarChoice,
   BackgroundId,
@@ -31,7 +34,8 @@ import { findNewerRelease, type ReleaseInfo } from './src/updates';
 type ChatOverlay = 'none' | 'backups' | 'backup';
 type ShareTarget =
   | { kind: 'text'; text: string }
-  | { kind: 'image'; imageName: string };
+  | { kind: 'image'; imageName: string }
+  | { kind: 'audio'; files: LocalAudio[] };
 
 export default function App() {
   const share = useShareIntent({
@@ -44,6 +48,7 @@ export default function App() {
       <ThemeProvider>
         <SettingsProvider>
           <LibraryProvider>
+            <I18nProvider>
             <LockGate>
               <Navigator
                 hasShareIntent={share.hasShareIntent}
@@ -52,6 +57,7 @@ export default function App() {
                 resetShareIntent={share.resetShareIntent}
               />
             </LockGate>
+            </I18nProvider>
           </LibraryProvider>
         </SettingsProvider>
       </ThemeProvider>
@@ -67,6 +73,7 @@ type NavigatorProps = {
 };
 
 function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }: NavigatorProps) {
+  const { t } = useI18n();
   const colors = useColors();
   const { resolved, ready: themeReady } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
@@ -80,6 +87,8 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   const [threadToken, setThreadToken] = useState(0);
   const [draftText, setDraftText] = useState<string | undefined>();
   const [draftImage, setDraftImage] = useState<string | null>(null);
+  const [draftAudio, setDraftAudio] = useState<LocalAudio[] | null>(null);
+  const [pendingShare, setPendingShare] = useState<LocalAudio[] | null>(null);
   const [overlay, setOverlay] = useState<ChatOverlay>('none');
   const [backupId, setBackupId] = useState<string | null>(null);
   const [target, setTarget] = useState<ShareTarget | null>(null);
@@ -113,9 +122,16 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
         size: typeof file.size === 'number' ? file.size : null,
       }));
       setShareNotice(null);
-      setTab('memo');
-      setIncoming({ id: Date.now(), files });
-      resetRef.current();
+      void (async () => {
+        try {
+          const copies = await Promise.all(files.map((file) => copyAudioToCache(file)));
+          setPendingShare(copies);
+        } catch {
+          setPendingShare(files);
+        } finally {
+          resetRef.current();
+        }
+      })();
       return;
     }
 
@@ -135,7 +151,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
         setTab('chats');
         setShareNotice(null);
       } catch (caught) {
-        setShareNotice(caught instanceof Error ? caught.message : 'Das Bild konnte nicht übernommen werden.');
+        setShareNotice(caught instanceof Error ? caught.message : t('share.imageFailed'));
       } finally {
         resetRef.current();
       }
@@ -159,7 +175,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
 
   useEffect(() => {
     if (!shareError) return;
-    setShareNotice('Die geteilte Datei konnte nicht gelesen werden.');
+    setShareNotice(t('share.unreadable'));
   }, [shareError]);
 
   useEffect(() => {
@@ -182,9 +198,10 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     return () => subscription.remove();
   }, [tab, overlay, chatId]);
 
-  function openThread(id: string, text?: string, imageName?: string | null) {
+  function openThread(id: string, text?: string, imageName?: string | null, audio?: LocalAudio[] | null) {
     setDraftText(text);
     setDraftImage(imageName ?? null);
+    setDraftAudio(audio ?? null);
     setThreadToken(Date.now());
     setChatId(id);
     setOverlay('none');
@@ -196,13 +213,37 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     if (!target) return;
     const text = target.kind === 'text' ? target.text : undefined;
     const imageName = target.kind === 'image' ? target.imageName : null;
+    const audio = target.kind === 'audio' ? target.files : null;
     setTarget(null);
     setCreating(false);
-    openThread(id, text, imageName);
+    openThread(id, text, imageName, audio);
+  }
+
+  function transcribeShared() {
+    if (!pendingShare?.length) return;
+    setIncoming({ id: Date.now(), files: pendingShare });
+    setPendingShare(null);
+    setTab('memo');
+  }
+
+  function attachShared() {
+    if (!pendingShare?.length) return;
+    setTarget({ kind: 'audio', files: pendingShare });
+    setPendingShare(null);
+    setTab('chats');
+    setChatId(null);
+    setOverlay('none');
+  }
+
+  async function dismissPendingShare() {
+    const files = pendingShare;
+    setPendingShare(null);
+    if (files) await discardCachedAudio(files);
   }
 
   async function cancelTarget() {
     if (target?.kind === 'image') await deleteStoredImage(target.imageName);
+    if (target?.kind === 'audio') await discardCachedAudio(target.files);
     setTarget(null);
     setCreating(false);
   }
@@ -215,12 +256,24 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     facts: ProfileEntry[],
     events: ProfileEntry[],
     avatar: AvatarChoice,
+    memoAudioLanguage: ChatAudioLanguage,
+    memoOutputLanguage: ChatOutputLanguage,
   ) {
     try {
-      const record = await createChat(name, context, relationship, backgrounds, facts, events, avatar);
+      const record = await createChat(
+        name,
+        context,
+        relationship,
+        backgrounds,
+        facts,
+        events,
+        avatar,
+        memoAudioLanguage,
+        memoOutputLanguage,
+      );
       deliverTarget(record.id);
     } catch {
-      setShareNotice('Der Chat konnte nicht angelegt werden.');
+      setShareNotice(t('chat.createFailed'));
       setCreating(false);
     }
   }
@@ -264,6 +317,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
                 chatId={chatId}
                 draftText={draftText}
                 draftImage={draftImage}
+                draftAudio={draftAudio}
                 onBack={() => {
                   setChatId(null);
                   setOverlay('none');
@@ -307,7 +361,15 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
       {showTabs ? <TabBar active={tab} onChange={changeTab} /> : null}
       <ChatPickerDialog
         visible={target != null && !creating}
-        title={target?.kind === 'image' ? 'In welchen Chat soll das Bild?' : 'In welchen Chat soll der Text?'}
+        title={
+          target?.kind === 'image'
+            ? t('picker.image')
+            : target?.kind === 'audio'
+              ? target.files.length > 1
+                ? t('picker.audios')
+                : t('picker.audio')
+              : t('picker.text')
+        }
         chats={chats}
         onSelect={deliverTarget}
         onCreate={() => setCreating(true)}
@@ -315,12 +377,42 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
       />
       <ChatFormDialog
         visible={creating}
-        title="Neuer Chat"
-        confirmLabel="Anlegen"
+        title={t('form.newTitle')}
+        confirmLabel={t('form.create')}
         onCancel={() => setCreating(false)}
-        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar) =>
-          void createAndDeliver(name, context, relationship, backgrounds, facts, events, avatar)
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput) =>
+          void createAndDeliver(
+            name,
+            context,
+            relationship,
+            backgrounds,
+            facts,
+            events,
+            avatar,
+            memoAudio,
+            memoOutput,
+          )
         }
+      />
+      <AppSheet
+        visible={pendingShare != null}
+        title={(pendingShare?.length ?? 0) > 1 ? t('share.receivedMany') : t('share.received')}
+        message={t('share.question')}
+        actions={[
+          {
+            id: 'text',
+            label: t('share.toText'),
+            icon: 'document-text-outline',
+            onPress: transcribeShared,
+          },
+          {
+            id: 'chat',
+            label: t('share.toChat'),
+            icon: 'chatbubble-outline',
+            onPress: attachShared,
+          },
+        ]}
+        onClose={() => void dismissPendingShare()}
       />
       <UpdateDialog release={release} onClose={() => setRelease(null)} />
     </View>

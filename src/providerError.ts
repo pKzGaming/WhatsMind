@@ -1,3 +1,5 @@
+import { tf } from './i18n';
+
 export class ProviderRequestError extends Error {
   readonly status: number | null;
 
@@ -10,15 +12,15 @@ export class ProviderRequestError extends Error {
 
 export function friendlyStatus(status: number, serverMessage: string): string {
   if (status === 401 || status === 403) {
-    return serverMessage || 'Der API-Key wurde abgelehnt.';
+    return serverMessage || tf('error.apiKey');
   }
   if (status === 413) {
-    return 'Die Datei ist zu groß.';
+    return tf('error.tooLarge');
   }
   if (status === 429) {
-    return serverMessage || 'Das Limit des Dienstes ist erreicht.';
+    return serverMessage || tf('error.rateLimit');
   }
-  return serverMessage || `Der Dienst hat mit Status ${status} geantwortet.`;
+  return serverMessage || tf('error.status', { status });
 }
 
 export function cleanServerMessage(raw: string): string {

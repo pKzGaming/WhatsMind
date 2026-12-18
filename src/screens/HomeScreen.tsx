@@ -12,15 +12,26 @@ import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { describeAudio, toUploadPart } from '../audio';
+import { AUDIO_DOCUMENT_TYPES, describeAudio, toUploadPart } from '../audio';
 import { completeChat } from '../chatApi';
 import { ChoiceDialog } from '../components/ChoiceDialog';
+import { LanguageField } from '../components/LanguageField';
 import { HistoryModal } from '../components/HistoryModal';
+import { languageName, useI18n } from '../i18n';
+import {
+  GLOBAL_AUDIO_OPTIONS,
+  GLOBAL_OUTPUT_OPTIONS,
+  aiReplyLanguage,
+  normalizeAudioLanguage,
+  normalizeOutputLanguage,
+  type AudioLanguageSetting,
+  type OutputLanguageSetting,
+} from '../languages';
 import { useLibrary } from '../LibraryContext';
 import { ProviderRequestError } from '../providerError';
 import { useSettings } from '../SettingsContext';
+import { transcribeForDisplay } from '../speech';
 import { spacing, useColors, type Palette } from '../theme';
-import { transcribeAudio } from '../transcribe';
 import type { IncomingAudio, LocalAudio, ProviderId } from '../types';
 
 type Phase = 'idle' | 'working' | 'fallback' | 'done';
@@ -33,37 +44,7 @@ type Props = {
   onOpenInChat: (text: string) => void;
 };
 
-const QUICK_ACTIONS = [
-  {
-    id: 'summary',
-    label: 'Kurz zusammenfassen',
-    instruction:
-      'Fasse den folgenden Text auf Deutsch in 3 bis 5 kurzen Stichpunkten zusammen. Gib nur die Stichpunkte aus.',
-  },
-  {
-    id: 'todos',
-    label: 'To-Dos extrahieren',
-    instruction:
-      'Liste aus dem folgenden Text auf Deutsch nur Aufgaben und Termine als Stichpunkte auf. Wenn keine enthalten sind, antworte genau: Keine Aufgaben oder Termine erkannt.',
-  },
-  {
-    id: 'reply',
-    label: 'Antwort formulieren',
-    instruction:
-      'Formuliere eine passende, natürliche WhatsApp-Antwort auf Deutsch. Gib nur den Antworttext aus, ohne Anführungszeichen und ohne Erklärung.',
-  },
-] as const;
-
-const PICKER_TYPES = [
-  'audio/ogg',
-  'audio/opus',
-  'audio/mpeg',
-  'audio/mp4',
-  'audio/m4a',
-  'audio/x-m4a',
-  'application/ogg',
-  'audio/*',
-];
+const QUICK_ACTION_IDS = ['summary', 'todos', 'reply'] as const;
 
 export function HomeScreen({
   incoming,
@@ -72,9 +53,10 @@ export function HomeScreen({
   onDismissShareNotice,
   onOpenInChat,
 }: Props) {
+  const { t, locale } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const { settings, loadError } = useSettings();
+  const { settings, loadError, saveSettings } = useSettings();
   const { transcripts, addTranscript } = useLibrary();
   const [candidate, setCandidate] = useState<LocalAudio[] | null>(null);
   const [batch, setBatch] = useState<{ files: LocalAudio[]; index: number; parts: string[] } | null>(null);
@@ -90,16 +72,24 @@ export function HomeScreen({
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<{ title: string; text: string } | null>(null);
   const [actionFallback, setActionFallback] = useState<{
-    id: (typeof QUICK_ACTIONS)[number]['id'];
+    id: (typeof QUICK_ACTION_IDS)[number];
     detail: string;
   } | null>(null);
+  const [audioLanguage, setAudioLanguage] = useState<AudioLanguageSetting>(settings.audioLanguage);
+  const [outputLanguage, setOutputLanguage] = useState<OutputLanguageSetting>(settings.outputLanguage);
+  const [openLanguage, setOpenLanguage] = useState<'audio' | 'output' | null>(null);
   const phaseRef = useRef<Phase>('idle');
   phaseRef.current = phase;
 
   useEffect(() => {
+    setAudioLanguage(settings.audioLanguage);
+    setOutputLanguage(settings.outputLanguage);
+  }, [settings.audioLanguage, settings.outputLanguage]);
+
+  useEffect(() => {
     if (!incoming) return;
     if (phaseRef.current === 'working') {
-      setError('Eine Umwandlung läuft bereits. Teile die Datei danach erneut.');
+      setError(t('home.busy'));
       return;
     }
     setCandidate(incoming.files);
@@ -120,7 +110,7 @@ export function HomeScreen({
     onDismissShareNotice();
     try {
       const picked = await DocumentPicker.getDocumentAsync({
-        type: PICKER_TYPES,
+        type: [...AUDIO_DOCUMENT_TYPES],
         copyToCacheDirectory: true,
         multiple: false,
       });
@@ -136,7 +126,7 @@ export function HomeScreen({
       ]);
       setConfirmVisible(true);
     } catch {
-      setError('Die Datei konnte nicht ausgewählt werden.');
+      setError(t('home.pickFailed'));
     }
   }
 
@@ -160,7 +150,7 @@ export function HomeScreen({
       setResult(parts.join('\n\n'));
       setActionResult(null);
       setPhase('done');
-      setError(`${message} Die bereits umgewandelten Teile bleiben sichtbar.`);
+      setError(t('home.partial', { message }));
       return;
     }
     setError(message);
@@ -176,8 +166,8 @@ export function HomeScreen({
     if (!apiKey) {
       setError(
         provider === 'groq'
-          ? 'Bitte hinterlege zuerst einen Groq API-Key in den Einstellungen.'
-          : 'Bitte hinterlege zuerst einen OpenAI API-Key in den Einstellungen.',
+          ? t('thread.needGroq')
+          : t('thread.needOpenai'),
       );
       setPhase('idle');
       return;
@@ -187,7 +177,7 @@ export function HomeScreen({
     setBatch(job);
     setActiveFile({
       uri: files[0].uri,
-      name: files.length > 1 ? `${files.length} Sprachmemos` : files[0].name,
+      name: files.length > 1 ? t('home.memos', { count: files.length }) : files[0].name,
       mimeType: files[0].mimeType,
       size: files.length === 1 ? files[0].size : null,
     });
@@ -198,21 +188,27 @@ export function HomeScreen({
 
     for (let index = job.index; index < files.length; index += 1) {
       const file = files[index];
-      setProgress(files.length > 1 ? `Teil ${index + 1} von ${files.length} wird umgewandelt.` : '');
+      setProgress(files.length > 1 ? t('home.convertingPart', { current: index + 1, total: files.length }) : '');
       let upload;
       try {
         upload = toUploadPart(file);
       } catch (caught) {
-        keepPartial(job.parts, caught instanceof Error ? caught.message : 'Die Datei kann nicht verwendet werden.');
+        keepPartial(job.parts, caught instanceof Error ? caught.message : t('home.fileUnusable'));
         return;
       }
 
       try {
-        const text = await transcribeAudio(upload, provider, apiKey);
+        const text = await transcribeForDisplay({
+          file: upload,
+          provider,
+          apiKey,
+          audioLanguage,
+          outputLanguage,
+        });
         job.parts.push(files.length > 1 ? `Teil ${index + 1}:\n${text}` : text);
         job.index = index + 1;
       } catch (caught) {
-        const message = caught instanceof Error ? caught.message : 'Die Umwandlung ist fehlgeschlagen.';
+        const message = caught instanceof Error ? caught.message : t('home.convertFailed');
         if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
           setBatch({ files, index, parts: [...job.parts] });
           setFallbackDetail(message);
@@ -232,16 +228,16 @@ export function HomeScreen({
     setPhase('done');
     setBatch(null);
     try {
-      await addTranscript(files.length > 1 ? `${files.length} Sprachmemos` : files[0].name, text);
+      await addTranscript(files.length > 1 ? t('home.memos', { count: files.length }) : files[0].name, text);
     } catch {
-      setError('Der Text ist da. Der Verlauf konnte nicht gespeichert werden.');
+      setError(t('home.historySaveFailed'));
     }
   }
 
   function onCancelFallback() {
     const parts = batch?.parts ?? [];
     setBatch(null);
-    keepPartial(parts, fallbackDetail || 'Groq hat einen Fehler zurückgegeben.');
+    keepPartial(parts, fallbackDetail || t('home.groqFailed'));
   }
 
   function onConfirmFallback() {
@@ -258,16 +254,25 @@ export function HomeScreen({
     setCopied(true);
   }
 
+  function quickActions() {
+    const language = languageName(aiReplyLanguage(outputLanguage, locale), locale);
+    return [
+      { id: 'summary' as const, label: t('home.summary'), instruction: t('home.summaryPrompt', { language }) },
+      { id: 'todos' as const, label: t('home.todos'), instruction: t('home.todosPrompt', { language }) },
+      { id: 'reply' as const, label: t('home.reply'), instruction: t('home.replyPrompt', { language }) },
+    ];
+  }
+
   async function runQuickAction(
-    action: (typeof QUICK_ACTIONS)[number],
+    action: ReturnType<typeof quickActions>[number],
     provider: ProviderId,
   ) {
     const apiKey = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
     if (!apiKey) {
       setError(
         provider === 'groq'
-          ? 'Bitte hinterlege zuerst einen Groq API-Key in den Einstellungen.'
-          : 'Bitte hinterlege zuerst einen OpenAI API-Key in den Einstellungen.',
+          ? t('thread.needGroq')
+          : t('thread.needOpenai'),
       );
       return;
     }
@@ -289,7 +294,7 @@ export function HomeScreen({
         setActionFallback({ id: action.id, detail: caught.message });
         return;
       }
-      setError(caught instanceof Error ? caught.message : 'Die Aktion ist fehlgeschlagen.');
+      setError(caught instanceof Error ? caught.message : t('home.actionFailed'));
     } finally {
       setActionBusy(null);
     }
@@ -305,32 +310,65 @@ export function HomeScreen({
             <Image source={require('../../assets/icon.png')} style={styles.mark} accessibilityLabel="WhatsMind" />
             <View style={styles.brandText}>
               <Text style={styles.title}>WhatsMind</Text>
-              <Text style={styles.subtitle}>Sprachmemos in deutschen Text</Text>
+              <Text style={styles.subtitle}>{t('home.subtitle')}</Text>
             </View>
           </View>
           <Pressable onPress={() => setHistoryOpen(true)} accessibilityRole="button" style={styles.settings}>
-            <Text style={styles.settingsText}>Verlauf</Text>
+            <Text style={styles.settingsText}>{t('home.history')}</Text>
           </Pressable>
         </View>
 
         <View style={styles.providerCard}>
-          <Text style={styles.providerLabel}>Aktiver Dienst</Text>
+          <Text style={styles.providerLabel}>{t('home.provider')}</Text>
           <Text style={styles.providerValue}>
             {providerLabel}
-            {settings.provider === 'groq' ? ' · Standard' : ''}
+            {settings.provider === 'groq' ? ` · ${t('common.standard')}` : ''}
           </Text>
         </View>
 
         {!activeKey ? (
           <View style={styles.warning}>
             <Text style={styles.warningText}>
-              Für {providerLabel} ist noch kein API-Key hinterlegt.
+              {t('home.missingKey', { provider: providerLabel })}
             </Text>
             <Pressable onPress={onOpenSettings} accessibilityRole="button">
-              <Text style={styles.warningLink}>Schlüssel hinterlegen</Text>
+              <Text style={styles.warningLink}>{t('home.addKey')}</Text>
             </Pressable>
           </View>
         ) : null}
+
+        <View style={styles.languages}>
+          <LanguageField
+            label={t('home.audioLanguage')}
+            selectedId={audioLanguage}
+            open={openLanguage === 'audio'}
+            options={GLOBAL_AUDIO_OPTIONS}
+            onToggle={() => setOpenLanguage((current) => (current === 'audio' ? null : 'audio'))}
+            onSelect={(id) => {
+              const next = normalizeAudioLanguage(id);
+              setAudioLanguage(next);
+              setOpenLanguage(null);
+              void saveSettings({ ...settings, audioLanguage: next, outputLanguage }).catch(() =>
+                setError(t('home.languageSaveFailed')),
+              );
+            }}
+          />
+          <LanguageField
+            label={t('home.outputLanguage')}
+            selectedId={outputLanguage}
+            open={openLanguage === 'output'}
+            options={GLOBAL_OUTPUT_OPTIONS}
+            onToggle={() => setOpenLanguage((current) => (current === 'output' ? null : 'output'))}
+            onSelect={(id) => {
+              const next = normalizeOutputLanguage(id);
+              setOutputLanguage(next);
+              setOpenLanguage(null);
+              void saveSettings({ ...settings, audioLanguage, outputLanguage: next }).catch(() =>
+                setError(t('home.languageSaveFailed')),
+              );
+            }}
+          />
+        </View>
 
         <Pressable
           style={({ pressed }) => [
@@ -342,17 +380,17 @@ export function HomeScreen({
           disabled={phase === 'working'}
           accessibilityRole="button"
         >
-          <Text style={styles.primaryText}>Audiodatei auswählen</Text>
+          <Text style={styles.primaryText}>{t('home.pickAudio')}</Text>
         </Pressable>
         <Text style={styles.hint}>
-          Wähle eine .opus-, .ogg-, .mp3- oder .m4a-Datei. Du kannst eine oder mehrere WhatsApp-Sprachnachrichten auch direkt an WhatsMind teilen.
+          {t('home.pickHint')}
         </Text>
 
         {phase === 'working' ? (
           <View style={styles.statusCard}>
             <ActivityIndicator color={colors.accent} />
-            <Text style={styles.statusTitle}>{progress || 'Die Sprachmemo wird umgewandelt.'}</Text>
-            <Text style={styles.statusBody}>Das kann einen Moment dauern.</Text>
+            <Text style={styles.statusTitle}>{progress || t('home.converting')}</Text>
+            <Text style={styles.statusBody}>{t('home.pleaseWait')}</Text>
           </View>
         ) : null}
 
@@ -364,7 +402,7 @@ export function HomeScreen({
 
         {phase === 'done' && result ? (
           <View style={styles.resultCard}>
-            <Text style={styles.resultLabel}>Umgewandelter Text</Text>
+            <Text style={styles.resultLabel}>{t('home.result')}</Text>
             {activeFile ? <Text style={styles.resultSource}>{activeFile.name}</Text> : null}
             <Text style={styles.resultText} selectable>
               {result}
@@ -374,11 +412,11 @@ export function HomeScreen({
               onPress={() => void copyResult()}
               accessibilityRole="button"
             >
-              <Text style={styles.copyText}>Text kopieren</Text>
+              <Text style={styles.copyText}>{t('home.copy')}</Text>
             </Pressable>
-            {copied ? <Text style={styles.copied}>In die Zwischenablage kopiert.</Text> : null}
+            {copied ? <Text style={styles.copied}>{t('home.copied')}</Text> : null}
             <View style={styles.actions}>
-              {QUICK_ACTIONS.map((action) => (
+              {quickActions().map((action) => (
                 <Pressable
                   key={action.id}
                   style={[styles.action, actionBusy === action.id && styles.disabled]}
@@ -393,7 +431,7 @@ export function HomeScreen({
                 disabled={Boolean(actionBusy)}
                 onPress={() => onOpenInChat(result)}
               >
-                <Text style={styles.actionText}>Im Chat öffnen</Text>
+                <Text style={styles.actionText}>{t('home.openChat')}</Text>
               </Pressable>
             </View>
             {actionResult ? (
@@ -406,7 +444,7 @@ export function HomeScreen({
                   onPress={() => void Clipboard.setStringAsync(actionResult.text)}
                   accessibilityRole="button"
                 >
-                  <Text style={styles.warningLink}>Text kopieren</Text>
+                  <Text style={styles.warningLink}>{t('home.copy')}</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -418,8 +456,8 @@ export function HomeScreen({
         visible={confirmVisible && candidate != null}
         message={
           (candidate?.length ?? 0) > 1
-            ? `Möchtest du diese ${candidate?.length} Sprachmemos in Text umwandeln?`
-            : 'Möchtest du diese Sprachmemo in Text umwandeln?'
+            ? t('home.confirmMany', { count: candidate?.length ?? 0 })
+            : t('home.confirmOne')
         }
         detail={
           candidate && candidate.length > 1
@@ -428,26 +466,26 @@ export function HomeScreen({
               ? describeAudio(candidate[0])
               : undefined
         }
-        confirmLabel="Ja"
-        cancelLabel="Abbrechen"
+        confirmLabel={t('common.yes')}
+        cancelLabel={t('common.cancel')}
         onConfirm={onConfirmConvert}
         onCancel={onCancelConfirm}
       />
       <ChoiceDialog
         visible={phase === 'fallback'}
-        message="Groq hat einen Fehler zurückgegeben. Möchtest du es stattdessen über OpenAI versuchen?"
+        message={t('thread.groqFallback')}
         detail={fallbackDetail}
-        confirmLabel="Ja"
-        cancelLabel="Abbrechen"
+        confirmLabel={t('common.yes')}
+        cancelLabel={t('common.cancel')}
         onConfirm={onConfirmFallback}
         onCancel={onCancelFallback}
       />
       <ChoiceDialog
         visible={actionFallback != null}
-        message="Groq hat einen Fehler zurückgegeben. Möchtest du es stattdessen über OpenAI versuchen?"
+        message={t('thread.groqFallback')}
         detail={actionFallback?.detail}
-        confirmLabel="Ja"
-        cancelLabel="Abbrechen"
+        confirmLabel={t('common.yes')}
+        cancelLabel={t('common.cancel')}
         onCancel={() => {
           const detail = actionFallback?.detail;
           setActionFallback(null);
@@ -456,7 +494,7 @@ export function HomeScreen({
         onConfirm={() => {
           const id = actionFallback?.id;
           setActionFallback(null);
-          const action = QUICK_ACTIONS.find((item) => item.id === id);
+          const action = quickActions().find((item) => item.id === id);
           if (action) void runQuickAction(action, 'openai');
         }}
       />
@@ -550,8 +588,9 @@ function makeStyles(colors: Palette) {
     fontSize: 15,
     fontWeight: '700',
   },
+  languages: { gap: spacing.sm, marginTop: spacing.lg },
   primary: {
-    marginTop: spacing.lg,
+    marginTop: spacing.sm,
     minHeight: 56,
     borderRadius: 16,
     backgroundColor: colors.accent,

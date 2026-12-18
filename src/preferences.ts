@@ -2,8 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const THEME_KEY = 'whatsmind_theme';
 const LOCK_KEY = 'whatsmind_app_lock';
+const LANGUAGE_KEY = 'whatsmind_app_language';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type AppLanguagePreference = 'system' | 'de' | 'en';
 
 export async function loadThemeMode(): Promise<ThemeMode> {
   const value = await AsyncStorage.getItem(THEME_KEY);
@@ -21,4 +23,14 @@ export async function loadAppLock(): Promise<boolean> {
 
 export async function saveAppLock(enabled: boolean): Promise<void> {
   await AsyncStorage.setItem(LOCK_KEY, enabled ? '1' : '0');
+}
+
+export async function loadAppLanguage(): Promise<AppLanguagePreference> {
+  const value = await AsyncStorage.getItem(LANGUAGE_KEY);
+  if (value === 'de' || value === 'en' || value === 'system') return value;
+  return 'system';
+}
+
+export async function saveAppLanguage(preference: AppLanguagePreference): Promise<void> {
+  await AsyncStorage.setItem(LANGUAGE_KEY, preference);
 }

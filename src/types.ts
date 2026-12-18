@@ -1,3 +1,6 @@
+import { everyLocale, tf, type MessageKey } from './i18n';
+import type { AudioLanguageSetting, ChatAudioLanguage, ChatOutputLanguage, OutputLanguageSetting } from './languages';
+
 export type ProviderId = 'groq' | 'openai';
 
 export type AppSettings = {
@@ -5,6 +8,8 @@ export type AppSettings = {
   openaiApiKey: string;
   provider: ProviderId;
   writingStyle: string;
+  audioLanguage: AudioLanguageSetting;
+  outputLanguage: OutputLanguageSetting;
 };
 
 export type LocalAudio = {
@@ -48,7 +53,11 @@ export function normalizeRelationship(value: unknown): RelationshipId {
 }
 
 export function relationshipLabel(id: RelationshipId): string {
-  return RELATIONSHIPS.find((item) => item.id === id)?.label ?? 'Sonstiges / Keine Angabe';
+  return tf(`relationship.${id}` as MessageKey);
+}
+
+export function relationshipSearchText(id: RelationshipId): string {
+  return everyLocale(`relationship.${id}` as MessageKey);
 }
 
 export const BACKGROUNDS = [
@@ -71,14 +80,18 @@ export function normalizeBackgrounds(value: unknown): BackgroundId[] {
 }
 
 export function backgroundLabel(id: BackgroundId): string {
-  return BACKGROUNDS.find((item) => item.id === id)?.label ?? id;
+  return tf(`background.${id}` as MessageKey);
+}
+
+export function backgroundSearchText(id: BackgroundId): string {
+  return everyLocale(`background.${id}` as MessageKey);
 }
 
 export function backgroundSelectionLabel(ids: BackgroundId[]): string {
   const selected = normalizeBackgrounds(ids);
-  if (selected.length === 0) return 'Keine ausgewählt';
+  if (selected.length === 0) return tf('background.none');
   if (selected.length === 1) return backgroundLabel(selected[0]);
-  return `${selected.length} ausgewählt`;
+  return tf('background.count', { count: selected.length });
 }
 
 export type ProfileEntry = {
@@ -138,6 +151,8 @@ export type ChatRecord = {
   facts: ProfileEntry[];
   events: ProfileEntry[];
   avatarPath: string | null;
+  memoAudioLanguage: ChatAudioLanguage;
+  memoOutputLanguage: ChatOutputLanguage;
   createdAt: number;
   updatedAt: number;
   pinned: boolean;
@@ -170,5 +185,4 @@ export type ChatBackup = {
   messages: ChatMessage[];
 };
 
-export const COMPRESS_NOTE =
-  'Chat wurde komprimiert und als Backup gesichert. Du kannst hier direkt weitermachen!';
+export const COMPRESS_NOTE = 'thread.compressNote';

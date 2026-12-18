@@ -1,11 +1,11 @@
 import { createId, formatStamp } from './format';
 import { errorFromResponse, isContextLimitError, ProviderRequestError } from './providerError';
+import { activeLocale, languageName, tf } from './i18n';
+import type { SpeechLanguageId } from './languages';
 import {
-  backgroundLabel,
   entryKey,
   normalizeBackgrounds,
   normalizeEntries,
-  relationshipLabel,
   type BackgroundId,
   type ChatMessage,
   type ProfileEntry,
@@ -57,8 +57,8 @@ const BACKGROUND_GUIDE: Record<BackgroundId, string> = {
   autism: 'Die Person braucht klare, direkte Worte. Vermeide Ironie, Andeutungen und mehrdeutige Formulierungen.',
 };
 
-function todayLabel(): string {
-  return new Intl.DateTimeFormat('de-DE', {
+function todayLabel(english: boolean): string {
+  return new Intl.DateTimeFormat(english ? 'en-US' : 'de-DE', {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -72,27 +72,91 @@ function bulletLines(entries: ProfileEntry[]): string {
     .join('\n');
 }
 
+const EN_RELATIONSHIP_GUIDE: Record<RelationshipId, string> = {
+  dating: 'You are still getting to know each other. Keep the tone careful and respectful, not overly familiar.',
+  partner: 'You are a couple. The tone may be familiar and should stay attentive to the profile.',
+  friends: 'You are good friends. The tone may be close and uncomplicated.',
+  family: 'You are family. The tone may be familiar and should respect that closeness.',
+  acquaintance: 'You are acquaintances or colleagues. Stay polite and keep a little distance.',
+  unspecified: 'The relationship is not specified. Infer closeness only from the profile and stay cautious when unsure.',
+};
+
+const EN_BACKGROUND_GUIDE: Record<BackgroundId, string> = {
+  depression: 'The person may have low energy. Avoid pressure and do not demand a quick reaction.',
+  borderline: 'Feelings can swing strongly. Stay calm, clear and not accusing.',
+  adhd: 'The person gets overwhelmed quickly. Keep messages short and do not stack several demands.',
+  anxiety: 'The person gets unsettled quickly. Be unambiguous and avoid hidden blame.',
+  highlySensitive: 'The person needs a lot of space. Do not push for immediate closeness or long conversations.',
+  burnout: 'The person is currently overloaded. Keep the tone relieving and avoid extra tasks.',
+  abandonment: 'The person needs reassurance. Be reliable and clear without exaggerating.',
+  autism: 'The person needs clear, direct words. Avoid irony, hints and ambiguous phrasing.',
+};
+
+const DE_RELATIONSHIP: Record<RelationshipId, string> = {
+  dating: 'Kennenlernphase / Dating',
+  partner: 'In einer Beziehung / Partner',
+  friends: 'Gute Freunde / Freundschaft',
+  family: 'Familie',
+  acquaintance: 'Bekanntschaft / Kollege',
+  unspecified: 'Sonstiges / Keine Angabe',
+};
+
+const EN_RELATIONSHIP: Record<RelationshipId, string> = {
+  dating: 'Getting to know each other / dating',
+  partner: 'In a relationship / partner',
+  friends: 'Good friends',
+  family: 'Family',
+  acquaintance: 'Acquaintance / colleague',
+  unspecified: 'Other / not specified',
+};
+
+const DE_BACKGROUND: Record<BackgroundId, string> = {
+  depression: 'Depression / Antriebslosigkeit',
+  borderline: 'Borderline / Starke Gefühlsschwankungen',
+  adhd: 'ADHS / Schnell überreizt',
+  anxiety: 'Angststörung / Schnell verunsichert',
+  highlySensitive: 'Hochsensibel / Braucht viel Rückzug',
+  burnout: 'Burnout / Aktuell stark überlastet',
+  abandonment: 'Verlustangst / Braucht viel Bestätigung',
+  autism: 'Autismus-Spektrum / Braucht klare, direkte Worte',
+};
+
+const EN_BACKGROUND: Record<BackgroundId, string> = {
+  depression: 'Depression / low energy',
+  borderline: 'Borderline / strong mood swings',
+  adhd: 'ADHD / overwhelmed quickly',
+  anxiety: 'Anxiety / unsettled quickly',
+  highlySensitive: 'Highly sensitive / needs a lot of space',
+  burnout: 'Burnout / currently overloaded',
+  abandonment: 'Fear of abandonment / needs reassurance',
+  autism: 'Autism spectrum / needs clear, direct words',
+};
+
+const EN_TONE_CHECK =
+  'Empathetic tone check: If the person context mentions sensitive topics (for example depression, borderline, overwhelm, anxiety, crisis, grief or similar) and the user sends their own draft or asks for a reply, first check whether that wording could unintentionally sound pressuring, accusing or easy to misunderstand. Take the relationship into account: early on, be more careful; in a relationship, friendship or family the tone may be closer. If the wording is risky, give a short constructive note first and then a gentler alternative. If it fits, answer without that note.';
+
 export function personSystemPrompt(
   context: string,
   relationship: RelationshipId = 'unspecified',
   backgrounds: BackgroundId[] = [],
   facts: ProfileEntry[] = [],
   events: ProfileEntry[] = [],
+  replyLanguage: SpeechLanguageId = 'de',
 ): string {
-  const status = relationshipLabel(relationship);
+  if (replyLanguage !== 'de') return englishPersonPrompt(context, relationship, backgrounds, facts, events, replyLanguage);
   const selected = normalizeBackgrounds(backgrounds);
   const savedFacts = normalizeEntries(facts);
   const savedEvents = normalizeEntries(events);
   const lines = [
     'Du antwortest auf Deutsch. Sei klar, hilfreich und achte auf den Ton der Unterhaltung.',
-    `Heutiges Datum: ${todayLabel()}. Nutze es, um Termine zeitlich einzuordnen. Vergangene Termine behandelst du als erledigt, kommende Termine berücksichtigst du aktiv.`,
-    `Beziehungsstatus: ${status}. ${RELATIONSHIP_GUIDE[relationship]} Richte Antwortvorschläge und den einfühlsamen Tonfall-Check an dieser Nähe aus.`,
+    `Heutiges Datum: ${todayLabel(false)}. Nutze es, um Termine zeitlich einzuordnen. Vergangene Termine behandelst du als erledigt, kommende Termine berücksichtigst du aktiv.`,
+    `Beziehungsstatus: ${DE_RELATIONSHIP[relationship]}. ${RELATIONSHIP_GUIDE[relationship]} Richte Antwortvorschläge und den einfühlsamen Tonfall-Check an dieser Nähe aus.`,
   ];
   if (selected.length === 0) {
     lines.push('Besondere Hintergründe und Bedürfnisse: keine angegeben.');
   } else {
     const details = selected
-      .map((id) => `- ${backgroundLabel(id)}. ${BACKGROUND_GUIDE[id]}`)
+      .map((id) => `- ${DE_BACKGROUND[id]}. ${BACKGROUND_GUIDE[id]}`)
       .join('\n');
     lines.push(
       `Besondere Hintergründe und Bedürfnisse, die du bei jeder Antwort beachten musst:\n${details}`,
@@ -119,6 +183,46 @@ export function personSystemPrompt(
   return lines.join('\n\n');
 }
 
+function englishPersonPrompt(
+  context: string,
+  relationship: RelationshipId,
+  backgrounds: BackgroundId[],
+  facts: ProfileEntry[],
+  events: ProfileEntry[],
+  replyLanguage: SpeechLanguageId,
+): string {
+  const selected = normalizeBackgrounds(backgrounds);
+  const savedFacts = normalizeEntries(facts);
+  const savedEvents = normalizeEntries(events);
+  const language = languageName(replyLanguage, 'en');
+  const lines = [
+    `Reply only in ${language}. Be clear, helpful and pay attention to the tone of the conversation.`,
+    `Today's date: ${todayLabel(true)}. Use it to place appointments in time. Treat past appointments as done and actively keep upcoming ones in mind.`,
+    `Relationship status: ${EN_RELATIONSHIP[relationship]}. ${EN_RELATIONSHIP_GUIDE[relationship]} Match reply suggestions and the tone check to this closeness.`,
+  ];
+  if (selected.length === 0) {
+    lines.push('Particular backgrounds and needs: none given.');
+  } else {
+    const details = selected.map((id) => `- ${EN_BACKGROUND[id]}. ${EN_BACKGROUND_GUIDE[id]}`).join('\n');
+    lines.push(`Particular backgrounds and needs you must consider in every reply:\n${details}`);
+  }
+  lines.push(
+    savedFacts.length
+      ? `Lasting facts about the person:\n${bulletLines(savedFacts)}`
+      : 'Lasting facts about the person: none.',
+  );
+  lines.push(
+    savedEvents.length ? `Appointments and events:\n${bulletLines(savedEvents)}` : 'Appointments and events: none.',
+  );
+  const notes = context.trim();
+  lines.push(
+    notes
+      ? `Profile notes you must consider in every reply and every screenshot analysis:\n${notes}`
+      : 'Profile notes: none.',
+  );
+  return lines.join('\n\n');
+}
+
 const TONE_CHECK =
   'Einfühlsamer Tonfall-Check: Wenn im Personen-Kontext sensible Themen stehen (zum Beispiel Depression, Borderline, Überforderung, Angst, Krise, Trauer oder Ähnliches) und ein eigener Antwort-Entwurf geschickt wird oder um eine Antwort gebeten wird, prüfe zuerst, ob diese Formulierung in der Situation ungewollt druckvoll, vorwurfsvoll oder missverständlich wirken könnte. Berücksichtige dabei, wie nah ihr euch laut Beziehungsstatus steht: In einer Kennenlernphase ist der Ton behutsamer, in einer festen Beziehung, Freundschaft oder Familie darf er vertrauter sein. Falls die Formulierung heikel wirkt, gib zuerst einen kurzen, konstruktiven Hinweis und schlage direkt danach eine behutsamere Alternative vor. Falls die Formulierung passt, antworte ohne diesen Hinweis.';
 
@@ -130,8 +234,23 @@ export function chatSystemPrompt(
   backgrounds: BackgroundId[] = [],
   facts: ProfileEntry[] = [],
   events: ProfileEntry[] = [],
+  replyLanguage: SpeechLanguageId = 'de',
 ): string {
   const style = writingStyle.trim();
+  const profile = personSystemPrompt(context, relationship, backgrounds, facts, events, replyLanguage);
+  if (replyLanguage !== 'de') {
+    const language = languageName(replyLanguage, 'en');
+    let styleBlock: string;
+    if (!useOwnStyle) {
+      styleBlock =
+        'The personal writing style is off for this reply. Answer neutrally in your own standard style. Do not copy wording, emoji, greetings or sentence shape from the chat history. The person context and the tone check still apply.';
+    } else if (style) {
+      styleBlock = `Personal writing style you should adopt. Write the reply as if the person had written it. Follow wording, tone, emoji, greetings and sentence length:\n${style}\nIf you suggest a gentler alternative, write that in the personal style too.`;
+    } else {
+      styleBlock = `No personal writing style is saved yet. Answer naturally in ${language} and do not invent a private style. The person context and the tone check still apply.`;
+    }
+    return `${profile}\n\n${EN_TONE_CHECK}\n\n${styleBlock}`;
+  }
   let styleBlock: string;
   if (!useOwnStyle) {
     styleBlock =
@@ -142,20 +261,23 @@ export function chatSystemPrompt(
     styleBlock =
       'Es ist noch kein persönlicher Schreibstil hinterlegt. Antworte natürlich auf Deutsch, ohne einen Privatstil zu erfinden. Der Personen-Kontext und der einfühlsame Tonfall-Check bleiben gültig.';
   }
-  return `${personSystemPrompt(context, relationship, backgrounds, facts, events)}\n\n${TONE_CHECK}\n\n${styleBlock}`;
+  return `${profile}\n\n${TONE_CHECK}\n\n${styleBlock}`;
 }
 
 export function historyAsText(messages: ChatMessage[]): string {
   return messages
     .filter((message) => message.role !== 'note')
     .map((message) => {
-      const who = message.role === 'user' ? 'Nutzer' : 'Assistent';
+      const english = activeLocale() === 'en';
+      const who = message.role === 'user' ? (english ? 'User' : 'Nutzer') : english ? 'Assistant' : 'Assistent';
       const lines = [`[${formatStamp(message.createdAt)}] ${who}: ${message.text}`.trim()];
       if (message.imagePath) {
         lines.push(
           message.imageDescription
             ? `Screenshot: ${message.imageDescription}`
-            : 'Screenshot ohne Textbeschreibung',
+            : english
+              ? 'Screenshot without a text description'
+              : 'Screenshot ohne Textbeschreibung',
         );
       }
       return lines.join('\n');
@@ -183,6 +305,33 @@ function messageText(message: { content?: unknown; reasoning?: unknown }): strin
   return '';
 }
 
+export async function translateTranscript(options: {
+  provider: ProviderId;
+  apiKey: string;
+  text: string;
+  target: SpeechLanguageId;
+}): Promise<string> {
+  const locale = activeLocale();
+  const language = languageName(options.target, locale);
+  const instruction =
+    locale === 'en'
+      ? `Translate the transcript naturally and faithfully into ${language}. Output only the translation, without quotation marks and without an explanation. Keep names, times and tone. If the text is already in ${language}, return it unchanged.`
+      : `Übersetze den Transkript-Text natürlich und originalgetreu auf ${language}. Gib nur die Übersetzung aus, ohne Anführungszeichen und ohne Erklärung. Behalte Namen, Zeitangaben und den Tonfall bei. Wenn der Text bereits auf ${language} ist, gib ihn unverändert zurück.`;
+  const reply = await completeChat({
+    provider: options.provider,
+    apiKey: options.apiKey,
+    vision: false,
+    messages: [
+      {
+        role: 'system',
+        content: instruction,
+      },
+      { role: 'user', content: options.text },
+    ],
+  });
+  return reply.trim() || options.text;
+}
+
 export async function completeChat(options: {
   provider: ProviderId;
   apiKey: string;
@@ -206,7 +355,7 @@ export async function completeChat(options: {
     });
   } catch {
     throw new ProviderRequestError(
-      'Keine Verbindung zum Dienst. Prüfe deine Internetverbindung.',
+      tf('error.offline'),
       null,
     );
   }
@@ -217,12 +366,12 @@ export async function completeChat(options: {
   try {
     data = (await response.json()) as typeof data;
   } catch {
-    throw new ProviderRequestError('Die Antwort des Dienstes konnte nicht gelesen werden.', response.status);
+    throw new ProviderRequestError(tf('error.unreadable'), response.status);
   }
 
   const text = messageText(data.choices?.[0]?.message ?? {});
   if (!text) {
-    throw new ProviderRequestError('Die Antwort enthielt keinen Text.', response.status);
+    throw new ProviderRequestError(tf('error.empty'), response.status);
   }
   return text;
 }
@@ -236,14 +385,30 @@ export async function summarizeConversation(options: {
   messages: ChatMessage[];
   provider: ProviderId;
   apiKey: string;
+  replyLanguage?: SpeechLanguageId;
 }): Promise<string> {
+  const replyLanguage = options.replyLanguage ?? 'de';
   const profile = personSystemPrompt(
     options.context,
     options.relationship,
     options.backgrounds ?? [],
     options.facts ?? [],
     options.events ?? [],
+    replyLanguage,
   );
+  const english = replyLanguage !== 'de';
+  const language = languageName(replyLanguage, english ? 'en' : 'de');
+  const fullSummary = english
+    ? `Summarize the chat so far precisely as bullet points in ${language}. Keep names, facts, agreements, tasks, mood and screenshot contents. Output only the bullet points.`
+    : 'Fasse den bisherigen Chatverlauf präzise in Stichpunkten auf Deutsch zusammen. Bewahre Namen, Fakten, Absprachen, Aufgaben, Stimmung und die Inhalte der Screenshots. Gib nur die Stichpunkte aus.';
+  const chunkSummary = english
+    ? `Summarize this chat excerpt in ${language} in 3 to 5 bullet points. Output only the bullet points.`
+    : 'Fasse diesen Chat-Ausschnitt auf Deutsch in 3 bis 5 Stichpunkten zusammen. Gib nur die Stichpunkte aus.';
+  const finalSummary = english
+    ? `Combine the partial summaries into one precise overall summary in ${language} as bullet points. Keep names, facts, agreements, tasks, mood and screenshot contents. Output only the bullet points.`
+    : 'Fasse die folgenden Teil-Zusammenfassungen zu einer präzisen Gesamt-Zusammenfassung in Stichpunkten auf Deutsch zusammen. Bewahre Namen, Fakten, Absprachen, Aufgaben, Stimmung und Screenshot-Inhalte. Gib nur die Stichpunkte aus.';
+  const emptyHistory = english ? 'No text history.' : 'Kein Textverlauf.';
+  const emptyChunk = english ? 'No text.' : 'Kein Text.';
   const meaningful = options.messages.filter((message) => message.role !== 'note');
   if (meaningful.length <= 15) {
     return completeChat({
@@ -253,9 +418,9 @@ export async function summarizeConversation(options: {
       messages: [
         {
           role: 'system',
-          content: `${profile}\n\nFasse den bisherigen Chatverlauf präzise in Stichpunkten auf Deutsch zusammen. Bewahre Namen, Fakten, Absprachen, Aufgaben, Stimmung und die Inhalte der Screenshots. Gib nur die Stichpunkte aus.`,
+          content: `${profile}\n\n${fullSummary}`,
         },
-        { role: 'user', content: historyAsText(meaningful) || 'Kein Textverlauf.' },
+        { role: 'user', content: historyAsText(meaningful) || emptyHistory },
       ],
     });
   }
@@ -271,9 +436,9 @@ export async function summarizeConversation(options: {
         messages: [
           {
             role: 'system',
-            content: `${profile}\n\nFasse diesen Chat-Ausschnitt auf Deutsch in 3 bis 5 Stichpunkten zusammen. Gib nur die Stichpunkte aus.`,
+            content: `${profile}\n\n${chunkSummary}`,
           },
-          { role: 'user', content: historyAsText(chunk) || 'Kein Text.' },
+          { role: 'user', content: historyAsText(chunk) || emptyChunk },
         ],
       }),
     );
@@ -286,11 +451,11 @@ export async function summarizeConversation(options: {
     messages: [
       {
         role: 'system',
-        content: `${profile}\n\nFasse die folgenden Teil-Zusammenfassungen zu einer präzisen Gesamt-Zusammenfassung in Stichpunkten auf Deutsch zusammen. Bewahre Namen, Fakten, Absprachen, Aufgaben, Stimmung und Screenshot-Inhalte. Gib nur die Stichpunkte aus.`,
+        content: `${profile}\n\n${finalSummary}`,
       },
       {
         role: 'user',
-        content: partials.map((part, index) => `Teil ${index + 1}:\n${part}`).join('\n\n'),
+        content: partials.map((part, index) => `${english ? 'Part' : 'Teil'} ${index + 1}:\n${part}`).join('\n\n'),
       },
     ],
   });
@@ -307,7 +472,10 @@ export function buildChatRequest(options: {
   imageBase64: string | null;
   writingStyle: string;
   useOwnStyle: boolean;
+  replyLanguage?: SpeechLanguageId;
 }): ApiMessage[] {
+  const replyLanguage = options.replyLanguage ?? 'de';
+  const english = replyLanguage !== 'de';
   const messages: ApiMessage[] = [
     {
       role: 'system',
@@ -319,6 +487,7 @@ export function buildChatRequest(options: {
         options.backgrounds ?? [],
         options.facts ?? [],
         options.events ?? [],
+        replyLanguage,
       ),
     },
   ];
@@ -327,7 +496,7 @@ export function buildChatRequest(options: {
     if (message.role === 'note') continue;
     let text = message.text.trim();
     if (message.role === 'user' && message.imageDescription) {
-      text = `${text}\n\n[Gespeicherte Beschreibung des Screenshots: ${message.imageDescription}]`.trim();
+      text = `${text}\n\n[${english ? 'Saved screenshot description' : 'Gespeicherte Beschreibung des Screenshots'}: ${message.imageDescription}]`.trim();
     }
     if (!text) continue;
     messages.push({ role: message.role, content: text });
@@ -336,8 +505,12 @@ export function buildChatRequest(options: {
   if (options.imageBase64) {
     const question = options.text.trim();
     const instruction = question
-      ? `${question}\n\nBeschreibe zuerst knapp, was auf dem Bild zu sehen ist, und antworte danach. Der Personen-Kontext gilt auch für das Bild.`
-      : 'Beschreibe diesen Screenshot genau auf Deutsch und gehe auf den Personen-Kontext ein.';
+      ? english
+        ? `${question}\n\nFirst briefly describe what is visible in the image, then answer. The person context also applies to the image.`
+        : `${question}\n\nBeschreibe zuerst knapp, was auf dem Bild zu sehen ist, und antworte danach. Der Personen-Kontext gilt auch für das Bild.`
+      : english
+        ? `Describe this screenshot precisely in ${languageName(replyLanguage, 'en')} and relate it to the person context.`
+        : 'Beschreibe diesen Screenshot genau auf Deutsch und gehe auf den Personen-Kontext ein.';
     messages.push({
       role: 'user',
       content: [
@@ -389,21 +562,40 @@ function parseMemoryPayload(raw: string): { facts: string[]; events: string[] } 
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
   if (start < 0 || end <= start) {
-    throw new Error('Die KI-Antwort enthielt keine Faktenliste.');
+    throw new Error(tf('error.noFacts'));
   }
   try {
     const parsed = JSON.parse(cleaned.slice(start, end + 1)) as { facts?: unknown; events?: unknown };
     return { facts: cleanMemoryItems(parsed.facts), events: cleanMemoryItems(parsed.events) };
   } catch {
-    throw new Error('Die KI-Antwort enthielt keine Faktenliste.');
+    throw new Error(tf('error.noFacts'));
   }
 }
 
-function memoryPrompt(facts: ProfileEntry[], events: ProfileEntry[]): string {
-  const knownFacts = bulletLines(facts) || '- keine';
-  const knownEvents = bulletLines(events) || '- keine';
+function memoryPrompt(facts: ProfileEntry[], events: ProfileEntry[], replyLanguage: SpeechLanguageId): string {
+  const english = replyLanguage !== 'de';
+  const knownFacts = bulletLines(facts) || (english ? '- none' : '- keine');
+  const knownEvents = bulletLines(events) || (english ? '- none' : '- keine');
+  if (english) {
+    const language = languageName(replyLanguage, 'en');
+    return [
+      `Today's date: ${todayLabel(true)}.`,
+      'You read a chat and add to the other person’s profile.',
+      `Write every new fact and event in ${language}.`,
+      'Reply only with JSON in this form:',
+      '{"facts":["lasting info"],"events":["time-related appointment or plan"]}',
+      'facts are lasting information about the person, for example preferences, triggers, boundaries, habits or important life circumstances.',
+      'events are time-related appointments, plans and events. Include the date or weekday when the chat mentions it.',
+      'Include only information that actually appears in the chat.',
+      'Do not create duplicates and do not merely rephrase existing entries. Do not delete existing entries.',
+      'If nothing new is recognizable, return empty lists.',
+      'No markdown and no explanation.',
+      `Facts already saved:\n${knownFacts}`,
+      `Appointments already saved:\n${knownEvents}`,
+    ].join('\n');
+  }
   return [
-    `Heutiges Datum: ${todayLabel()}.`,
+    `Heutiges Datum: ${todayLabel(false)}.`,
     'Du liest einen Chat und ergänzt den Steckbrief der anderen Person.',
     'Antworte ausschließlich mit JSON in dieser Form:',
     '{"facts":["dauerhafte Info"],"events":["zeitbezogener Termin oder Plan"]}',
@@ -424,14 +616,15 @@ async function requestMemories(options: {
   messages: ChatMessage[];
   facts: ProfileEntry[];
   events: ProfileEntry[];
+  replyLanguage?: SpeechLanguageId;
 }): Promise<{ facts: string[]; events: string[] }> {
   const text = await completeChat({
     provider: options.provider,
     apiKey: options.apiKey,
     vision: false,
     messages: [
-      { role: 'system', content: memoryPrompt(options.facts, options.events) },
-      { role: 'user', content: historyAsText(options.messages) || 'Kein Textverlauf.' },
+      { role: 'system', content: memoryPrompt(options.facts, options.events, options.replyLanguage ?? 'de') },
+      { role: 'user', content: historyAsText(options.messages) || (options.replyLanguage && options.replyLanguage !== 'de' ? 'No text history.' : 'Kein Textverlauf.') },
     ],
   });
   return parseMemoryPayload(text);
@@ -443,6 +636,7 @@ export async function extractProfileMemories(options: {
   messages: ChatMessage[];
   facts: ProfileEntry[];
   events: ProfileEntry[];
+  replyLanguage?: SpeechLanguageId;
 }): Promise<{ facts: string[]; events: string[] }> {
   const meaningful = options.messages.filter((message) => message.role !== 'note');
   if (!meaningful.some((message) => message.text.trim() || message.imageDescription)) {

@@ -1,5 +1,7 @@
 import Constants from 'expo-constants';
 
+import { tf } from './i18n';
+
 export type ReleaseInfo = {
   version: string;
   notes: string;
@@ -21,12 +23,12 @@ type GithubRelease = {
 
 export function installedVersion(): string {
   const extra = Constants.expoConfig?.extra as { appVersion?: string } | undefined;
-  return extra?.appVersion?.trim() || Constants.expoConfig?.version || '1.0.1';
+  return extra?.appVersion?.trim() || Constants.expoConfig?.version || '1.1.0';
 }
 
 export function formatVersion(version: string): string {
   const clean = version.trim().replace(/^v/i, '');
-  return clean ? `v${clean}` : 'v1.0.1';
+  return clean ? `v${clean}` : 'v1.1.0';
 }
 
 export type ChangelogEntry = {
@@ -36,20 +38,16 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.1.0',
+    notes: ['notes.102.1', 'notes.102.2', 'notes.102.3'],
+  },
+  {
     version: '1.0.1',
-    notes: [
-      'Neues Dark-Mode-Design & scharfes WhatsMind-Vektor-Logo',
-      'Profilbilder für jeden Chat auswählbar',
-      'Platzsparende Dropdown-Menüs für Beziehungsstatus & Hintergründe',
-      'Getrennte Listen für Wichtige Fakten & Termine (inkl. KI-Erkennung)',
-      'Behobener Abstand zur Android-Systemleiste im offenen Chat',
-    ],
+    notes: ['notes.101.1', 'notes.101.2', 'notes.101.3', 'notes.101.4', 'notes.101.5'],
   },
   {
     version: '1.0.0',
-    notes: [
-      'Erste Version: Sprachmemos, KI-Chat, Personen-Kontext, Sicherung und App-Sperre',
-    ],
+    notes: ['notes.100.1'],
   },
 ];
 
@@ -91,7 +89,7 @@ export async function findNewerRelease(): Promise<ReleaseInfo | null> {
   });
   if (response.status === 404) return null;
   if (!response.ok) {
-    throw new Error('Die Update-Prüfung ist fehlgeschlagen.');
+    throw new Error(tf('settings.updateFailed'));
   }
 
   const data = (await response.json()) as GithubRelease;

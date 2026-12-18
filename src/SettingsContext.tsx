@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { tf } from './i18n';
 import { defaultSettings, loadSettings, saveSettings } from './settingsStore';
 import type { AppSettings } from './types';
 
@@ -33,7 +34,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         if (active) {
-          setLoadError('Die gespeicherten Einstellungen konnten nicht gelesen werden.');
+          setLoadError(tf('settings.loadFailed'));
         }
       })
       .finally(() => {

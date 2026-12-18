@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
+import { tf } from './i18n';
 import { loadTranscripts, saveTranscriptSnapshot } from './storage';
 import type { ChatBackup, ChatRecord, TranscriptRecord } from './types';
 
@@ -90,7 +91,7 @@ export async function exportBackup(): Promise<void> {
   await file.write(JSON.stringify(bundle));
 
   if (!(await Sharing.isAvailableAsync())) {
-    throw new Error('Teilen ist auf diesem Gerät nicht verfügbar.');
+    throw new Error(tf('error.shareUnavailable'));
   }
   await Sharing.shareAsync(file.uri, {
     mimeType: 'application/json',
@@ -101,14 +102,14 @@ export async function exportBackup(): Promise<void> {
 
 function assertBundle(value: unknown): BackupBundle {
   if (!value || typeof value !== 'object') {
-    throw new Error('Die Datei ist kein WhatsMind-Backup.');
+    throw new Error(tf('error.notBackup'));
   }
   const bundle = value as Partial<BackupBundle>;
   if (bundle.app !== 'WhatsMind' || bundle.format !== 1) {
-    throw new Error('Die Datei ist kein WhatsMind-Backup.');
+    throw new Error(tf('error.notBackup'));
   }
   if (!Array.isArray(bundle.chats) || !Array.isArray(bundle.transcripts) || !Array.isArray(bundle.backups)) {
-    throw new Error('Das Backup ist unvollständig.');
+    throw new Error(tf('error.backupIncomplete'));
   }
   return {
     app: 'WhatsMind',

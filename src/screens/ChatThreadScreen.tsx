@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -15,21 +16,28 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
-  RecordingPresets,
+  AudioQuality,
+  IOSOutputFormat,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
+  useAudioRecorderState,
+  type RecordingOptions,
 } from 'expo-audio';
+import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { toUploadPart } from '../audio';
+import { AUDIO_DOCUMENT_TYPES, discardCachedAudio, toUploadPart } from '../audio';
 import { buildChatRequest, completeChat, extractProfileMemories, mergeEntries, summarizeConversation } from '../chatApi';
 import { Avatar } from '../components/Avatar';
+import { AvatarPreview } from '../components/AvatarPreview';
 import { ChatFormDialog } from '../components/ChatDialogs';
 import { ChoiceDialog } from '../components/ChoiceDialog';
 import { MessageList } from '../components/MessageList';
 import { createId } from '../format';
+import { tf, useI18n } from '../i18n';
+import { aiReplyLanguage, resolveChatLanguages, type ChatAudioLanguage, type ChatOutputLanguage } from '../languages';
 import { useLibrary } from '../LibraryContext';
 import { isContextLimitError, ProviderRequestError } from '../providerError';
 import { useSettings } from '../SettingsContext';
@@ -42,13 +50,13 @@ import {
   storeCompressedImage,
 } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
-import { transcribeAudio } from '../transcribe';
+import { transcribeForDisplay } from '../speech';
 import {
-  COMPRESS_NOTE,
   type AvatarChoice,
   type BackgroundId,
   type ChatMessage,
   type ChatRecord,
+  type LocalAudio,
   type ProfileEntry,
   type ProviderId,
   type RelationshipId,
@@ -58,9 +66,34 @@ type Props = {
   chatId: string;
   draftText?: string;
   draftImage?: string | null;
+  draftAudio?: LocalAudio[] | null;
   onBack: () => void;
   onOpenBackups: () => void;
   onMissing: () => void;
+};
+
+const VOICE_RECORDING: RecordingOptions = {
+  extension: '.m4a',
+  sampleRate: 44100,
+  numberOfChannels: 1,
+  bitRate: 128000,
+  android: {
+    extension: '.m4a',
+    outputFormat: 'mpeg4',
+    audioEncoder: 'aac',
+  },
+  ios: {
+    extension: '.m4a',
+    outputFormat: IOSOutputFormat.MPEG4AAC,
+    audioQuality: AudioQuality.HIGH,
+    linearPCMBitDepth: 16,
+    linearPCMIsBigEndian: false,
+    linearPCMIsFloat: false,
+  },
+  web: {
+    mimeType: 'audio/mp4',
+    bitsPerSecond: 128000,
+  },
 };
 
 type Fallback =
@@ -74,22 +107,28 @@ export function ChatThreadScreen({
   chatId,
   draftText,
   draftImage,
+  draftAudio,
   onBack,
   onOpenBackups,
   onMissing,
 }: Props) {
+  const { t, locale } = useI18n();
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const insets = useSafeAreaInsets();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const { settings } = useSettings();
   const { loadChat, saveChat } = useLibrary();
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorder = useAudioRecorder(VOICE_RECORDING);
+  const recorderState = useAudioRecorderState(recorder, 250);
+  const blink = useRef(new Animated.Value(1)).current;
   const [chat, setChat] = useState<ChatRecord | null>(null);
   const [draft, setDraft] = useState(draftText ?? '');
   const [attachment, setAttachment] = useState<string | null>(draftImage ?? null);
+  const [audioFiles, setAudioFiles] = useState<LocalAudio[]>(draftAudio ?? []);
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [avatarPreview, setAvatarPreview] = useState(false);
   const [confirmCompress, setConfirmCompress] = useState(false);
   const [myStyle, setMyStyle] = useState(true);
   const [limitPrompt, setLimitPrompt] = useState(false);
@@ -137,6 +176,21 @@ export function ChatThreadScreen({
   }, []);
 
   useEffect(() => {
+    if (!recording) {
+      blink.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(blink, { toValue: 0.25, duration: 450, useNativeDriver: true }),
+        Animated.timing(blink, { toValue: 1, duration: 450, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [blink, recording]);
+
+  useEffect(() => {
     return () => {
       const pending = attachmentRef.current;
       if (pending && !keptImages.current.has(pending)) void deleteStoredImage(pending);
@@ -148,9 +202,7 @@ export function ChatThreadScreen({
     const key = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
     if (!key) {
       throw new Error(
-        provider === 'groq'
-          ? 'Bitte hinterlege zuerst einen Groq API-Key in den Einstellungen.'
-          : 'Bitte hinterlege zuerst einen OpenAI API-Key in den Einstellungen.',
+        provider === 'groq' ? t('thread.needGroq') : t('thread.needOpenai'),
       );
     }
     return key;
@@ -158,12 +210,39 @@ export function ChatThreadScreen({
 
   async function send(provider: ProviderId) {
     if (!chat || sending) return;
-    const text = draft.trim();
+    const note = draft.trim();
     const imageName = attachment;
-    if (!text && !imageName) return;
+    if (!note && !imageName && audioFiles.length === 0) return;
     setSending(true);
     setError(null);
     try {
+      const languages = resolveChatLanguages(
+        chat.memoAudioLanguage,
+        chat.memoOutputLanguage,
+        settings.audioLanguage,
+        locale,
+      );
+      let spoken = '';
+      if (audioFiles.length) {
+        const parts: string[] = [];
+        for (let index = 0; index < audioFiles.length; index += 1) {
+          const file = audioFiles[index];
+          const transcript = await transcribeForDisplay({
+            file: toUploadPart(file),
+            provider,
+            apiKey: apiKeyFor(provider),
+            audioLanguage: languages.audio,
+            outputLanguage: languages.output,
+          });
+          parts.push(
+            audioFiles.length > 1
+              ? t('thread.memoOne', { index: index + 1, name: file.name, text: transcript })
+              : transcript,
+          );
+        }
+        spoken = parts.join('\n\n');
+      }
+      const text = note && spoken ? `${note}\n\n${spoken}` : note || spoken;
       const imageBase64 = imageName ? await readImageBase64(imageName) : null;
       const reply = await completeChat({
         provider,
@@ -180,6 +259,7 @@ export function ChatThreadScreen({
           imageBase64,
           writingStyle: settings.writingStyle,
           useOwnStyle: myStyle,
+          replyLanguage: aiReplyLanguage(languages.output, locale),
         }),
       });
       const now = Date.now();
@@ -201,9 +281,12 @@ export function ChatThreadScreen({
       };
       const next: ChatRecord = { ...chat, messages: [...chat.messages, userMessage, assistant] };
       if (imageName) keptImages.current.add(imageName);
+      const sentAudio = audioFiles;
       setChat(next);
       setDraft('');
       setAttachment(null);
+      setAudioFiles([]);
+      void discardCachedAudio(sentAudio);
       await saveChat(next);
     } catch (caught) {
       if (isContextLimitError(caught)) {
@@ -214,10 +297,41 @@ export function ChatThreadScreen({
         setFallback({ kind: 'send', detail: caught.message });
         return;
       }
-      setError(caught instanceof Error ? caught.message : 'Die Nachricht konnte nicht gesendet werden.');
+      setError(caught instanceof Error ? caught.message : t('thread.sendFailed'));
     } finally {
       setSending(false);
     }
+  }
+
+  async function pickAudio() {
+    if (busy) return;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: [...AUDIO_DOCUMENT_TYPES],
+        copyToCacheDirectory: true,
+        multiple: true,
+      });
+      if (picked.canceled || !picked.assets.length) return;
+      const next = picked.assets.map((asset) => ({
+        uri: asset.uri,
+        name: asset.name || 'sprachnachricht',
+        mimeType: asset.mimeType || 'application/octet-stream',
+        size: asset.size ?? null,
+      }));
+      setAudioFiles((current) => {
+        const seen = new Set(current.map((file) => file.uri));
+        return [...current, ...next.filter((file) => !seen.has(file.uri))];
+      });
+      setError(null);
+    } catch {
+      setError(t('thread.audioPickFailed'));
+    }
+  }
+
+  function removeAudio(uri: string) {
+    const file = audioFiles.find((item) => item.uri === uri);
+    setAudioFiles((current) => current.filter((item) => item.uri !== uri));
+    if (file) void discardCachedAudio([file]);
   }
 
   async function pickImage() {
@@ -231,7 +345,7 @@ export function ChatThreadScreen({
       if (attachment && !keptImages.current.has(attachment)) await deleteStoredImage(attachment);
       setAttachment(name);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Das Bild konnte nicht ausgewählt werden.');
+      setError(caught instanceof Error ? caught.message : t('thread.imagePickFailed'));
     }
   }
 
@@ -247,7 +361,7 @@ export function ChatThreadScreen({
       await recorder.stop();
       const uri = recorder.uri;
       if (!uri) {
-        setError('Die Aufnahme konnte nicht gespeichert werden.');
+        setError(t('thread.recordSaveFailed'));
         return;
       }
       await transcribeClip(uri, provider);
@@ -257,41 +371,56 @@ export function ChatThreadScreen({
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
-        setError('Mikrofonzugriff wurde nicht erlaubt.');
+        setError(t('thread.micDenied'));
         return;
       }
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      await recorder.prepareToRecordAsync();
+      await recorder.prepareToRecordAsync(VOICE_RECORDING);
       recorder.record();
       setRecording(true);
       setError(null);
     } catch {
       setRecording(false);
-      setError('Die Aufnahme konnte nicht gestartet werden.');
+      setError(t('thread.recordStartFailed'));
     }
+  }
+
+  async function cancelRecording() {
+    setRecording(false);
+    try {
+      await recorder.stop();
+    } catch {
+      // Eine abgebrochene Aufnahme muss nicht umgewandelt werden.
+    }
+    setError(null);
   }
 
   async function transcribeClip(uri: string, provider: ProviderId) {
     setTranscribing(true);
     setError(null);
     try {
-      const text = await transcribeAudio(
-        toUploadPart({
+      const languages = chat
+        ? resolveChatLanguages(chat.memoAudioLanguage, chat.memoOutputLanguage, settings.audioLanguage, locale)
+        : { audio: settings.audioLanguage, output: settings.outputLanguage };
+      const text = await transcribeForDisplay({
+        file: toUploadPart({
           uri,
           name: 'sprachnachricht.m4a',
           mimeType: 'audio/mp4',
           size: null,
         }),
         provider,
-        apiKeyFor(provider),
-      );
+        apiKey: apiKeyFor(provider),
+        audioLanguage: languages.audio,
+        outputLanguage: languages.output,
+      });
       setDraft((current) => (current.trim() ? `${current.trim()} ${text}` : text));
     } catch (caught) {
       if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
         setFallback({ kind: 'mic', uri, detail: caught.message });
         return;
       }
-      setError(caught instanceof Error ? caught.message : 'Die Aufnahme konnte nicht umgewandelt werden.');
+      setError(caught instanceof Error ? caught.message : t('thread.recordConvertFailed'));
     } finally {
       setTranscribing(false);
     }
@@ -334,6 +463,10 @@ export function ChatThreadScreen({
         messages: working.messages,
         provider,
         apiKey: apiKeyFor(provider),
+        replyLanguage: aiReplyLanguage(
+          resolveChatLanguages(working.memoAudioLanguage, working.memoOutputLanguage, settings.audioLanguage, locale).output,
+          locale,
+        ),
       });
       const now = Date.now();
       const next: ChatRecord = {
@@ -351,7 +484,7 @@ export function ChatThreadScreen({
           {
             id: createId(),
             role: 'note',
-            text: COMPRESS_NOTE,
+            text: t('thread.compressNote'),
             createdAt: now + 1,
             imagePath: null,
             imageDescription: null,
@@ -364,8 +497,8 @@ export function ChatThreadScreen({
       if (isContextLimitError(caught)) {
         setError(
           didBackup
-            ? 'Die Zusammenfassung ist trotz Aufteilung zu groß. Der bisherige Verlauf bleibt erhalten. Ein Backup wurde gesichert.'
-            : 'Die Zusammenfassung ist trotz Aufteilung zu groß. Der bisherige Verlauf bleibt erhalten.',
+            ? t('thread.summaryTooBigBackup')
+            : t('thread.summaryTooBig'),
         );
         return;
       }
@@ -373,7 +506,7 @@ export function ChatThreadScreen({
         setFallback({ kind: 'compress', detail: caught.message, backedUp: didBackup });
         return;
       }
-      const message = caught instanceof Error ? caught.message : 'Die Zusammenfassung ist fehlgeschlagen.';
+      const message = caught instanceof Error ? caught.message : t('thread.summaryFailed');
       setError(
         didBackup
           ? `${message} Der bisherige Verlauf bleibt erhalten. Ein Backup wurde gesichert.`
@@ -391,6 +524,10 @@ export function ChatThreadScreen({
       messages: current.messages,
       facts: current.facts,
       events: current.events,
+      replyLanguage: aiReplyLanguage(
+        resolveChatLanguages(current.memoAudioLanguage, current.memoOutputLanguage, settings.audioLanguage, locale).output,
+        locale,
+      ),
     });
     const facts = mergeEntries(current.facts, found.facts);
     const events = mergeEntries(current.events, found.events);
@@ -424,7 +561,7 @@ export function ChatThreadScreen({
     );
     if (!hasContent) {
       setNotice(null);
-      setError('Im Chat gibt es noch nichts, woraus Fakten oder Termine erkannt werden können.');
+      setError(t('thread.nothingToRemember'));
       return;
     }
     setRemembering(true);
@@ -433,7 +570,7 @@ export function ChatThreadScreen({
     try {
       const next = await applyMemories(chat, provider);
       if (next === chat) {
-        setNotice('Keine neuen Fakten oder Termine erkannt.');
+        setNotice(t('thread.memoryNone'));
         return;
       }
       setChat(next);
@@ -444,7 +581,7 @@ export function ChatThreadScreen({
         setFallback({ kind: 'remember', detail: caught.message });
         return;
       }
-      setError(caught instanceof Error ? caught.message : 'Fakten und Termine konnten nicht erkannt werden.');
+      setError(caught instanceof Error ? caught.message : t('thread.rememberFailed'));
     } finally {
       setRemembering(false);
     }
@@ -458,16 +595,28 @@ export function ChatThreadScreen({
     facts: ProfileEntry[],
     events: ProfileEntry[],
     avatar: AvatarChoice,
+    memoAudioLanguage: ChatAudioLanguage,
+    memoOutputLanguage: ChatOutputLanguage,
   ) {
     if (!chat) return;
     try {
       const avatarPath = await resolveAvatar(chat.avatarPath, avatar);
-      const next = { ...chat, context, relationship, backgrounds, facts, events, avatarPath };
+      const next = {
+        ...chat,
+        context,
+        relationship,
+        backgrounds,
+        facts,
+        events,
+        avatarPath,
+        memoAudioLanguage,
+        memoOutputLanguage,
+      };
       setChat(next);
       setEditing(false);
       await saveChat(next);
     } catch {
-      setError('Der Personen-Kontext konnte nicht gespeichert werden.');
+      setError(t('chat.contextSaveFailed'));
     }
   }
 
@@ -478,7 +627,7 @@ export function ChatThreadScreen({
     try {
       await saveChat(next);
     } catch {
-      setError('Die Nachricht konnte nicht gelöscht werden.');
+      setError(t('thread.deleteFailed'));
     }
   }
 
@@ -516,6 +665,10 @@ export function ChatThreadScreen({
           imageBase64,
           writingStyle: settings.writingStyle,
           useOwnStyle: myStyle,
+          replyLanguage: aiReplyLanguage(
+            resolveChatLanguages(chat.memoAudioLanguage, chat.memoOutputLanguage, settings.audioLanguage, locale).output,
+            locale,
+          ),
         }),
       });
       const next: ChatRecord = {
@@ -539,7 +692,7 @@ export function ChatThreadScreen({
         setFallback({ kind: 'regenerate', message, detail: caught.message });
         return;
       }
-      setError(caught instanceof Error ? caught.message : 'Die Antwort konnte nicht neu erzeugt werden.');
+      setError(caught instanceof Error ? caught.message : t('thread.regenerateFailed'));
     } finally {
       setSending(false);
     }
@@ -566,16 +719,29 @@ export function ChatThreadScreen({
 
   const preview = imageUri(attachment);
   const busy = sending || transcribing || compressing || recording || remembering;
+  const canSend = Boolean(draft.trim() || attachment || audioFiles.length) && !busy;
   const longChat = chat.messages.filter((message) => message.role !== 'note').length > 25;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
-        <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Zurück" style={styles.iconButton}>
+        <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={t('thread.back')} style={styles.iconButton}>
           <Text style={styles.back}>‹</Text>
         </Pressable>
         <View style={styles.titleBlock}>
-          <Avatar name={chat.name} imagePath={chat.avatarPath} size={34} />
+          <Pressable
+            onPress={() => {
+              if (imageUri(chat.avatarPath)) setAvatarPreview(true);
+              else setEditing(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              imageUri(chat.avatarPath) ? t('chat.showAvatar') : t('chat.editContext')
+            }
+            hitSlop={6}
+          >
+            <Avatar name={chat.name} imagePath={chat.avatarPath} size={34} />
+          </Pressable>
           <Text style={styles.title} numberOfLines={1}>
             {chat.name}
           </Text>
@@ -583,7 +749,7 @@ export function ChatThreadScreen({
         <Pressable
           onPress={() => setMenu(true)}
           accessibilityRole="button"
-          accessibilityLabel="Menü"
+          accessibilityLabel={t('thread.menu')}
           style={styles.iconButton}
         >
           <Text style={styles.menuIcon}>⋮</Text>
@@ -591,9 +757,9 @@ export function ChatThreadScreen({
       </View>
       {longChat ? (
         <View style={styles.banner}>
-          <Text style={styles.bannerText}>Chat wird sehr lang – empfehle jetzt zu komprimieren.</Text>
+          <Text style={styles.bannerText}>{t('thread.long')}</Text>
           <Pressable onPress={() => setConfirmCompress(true)} accessibilityRole="button">
-            <Text style={styles.bannerAction}>Komprimieren</Text>
+            <Text style={styles.bannerAction}>{t('thread.compress')}</Text>
           </Pressable>
         </View>
       ) : null}
@@ -614,7 +780,7 @@ export function ChatThreadScreen({
             onDelete={(message) => void removeMessage(message)}
             onRegenerate={(message) => void regenerate(message, settings.provider)}
           />
-          {sending ? <Text style={styles.status}>Antwort wird erstellt …</Text> : null}
+          {sending ? <Text style={styles.status}>{t('thread.replying')}</Text> : null}
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}
           {error ? <Text style={styles.error}>{error}</Text> : null}
         </ScrollView>
@@ -622,13 +788,14 @@ export function ChatThreadScreen({
         {preview ? (
           <View style={styles.previewWrap}>
             <Image source={{ uri: preview }} style={styles.preview} />
-            <Pressable style={styles.remove} onPress={removeAttachment} accessibilityLabel="Bild entfernen">
+            <Pressable style={styles.remove} onPress={removeAttachment} accessibilityLabel={t('thread.removeImage')}>
               <Text style={styles.removeText}>X</Text>
             </Pressable>
           </View>
         ) : null}
-        {recording ? <Text style={styles.recording}>Aufnahme läuft. Tippe erneut auf das Mikrofon.</Text> : null}
-        {transcribing ? <Text style={styles.recording}>Sprachnachricht wird in Text umgewandelt …</Text> : null}
+        {transcribing || (sending && audioFiles.length > 0) ? (
+          <Text style={styles.recording}>{t('thread.transcribing')}</Text>
+        ) : null}
 
         <View style={styles.styleRow}>
           <Pressable
@@ -636,54 +803,101 @@ export function ChatThreadScreen({
             onPress={() => setMyStyle((value) => !value)}
             accessibilityRole="switch"
             accessibilityState={{ checked: myStyle }}
-            accessibilityLabel={myStyle ? 'Mein Stil ist an' : 'Mein Stil ist aus'}
+            accessibilityLabel={myStyle ? t('thread.styleOnA11y') : t('thread.styleOffA11y')}
           >
             <Text style={[styles.styleChipText, myStyle ? styles.styleChipTextOn : styles.styleChipTextOff]}>
-              Mein Stil: {myStyle ? 'AN' : 'AUS'}
+              {myStyle ? t('thread.styleOn') : t('thread.styleOff')}
             </Text>
           </Pressable>
         </View>
 
-        <View style={[styles.composer, { paddingBottom: keyboardOpen ? 10 : Math.max(insets.bottom, 14) }]}>
-          <View style={styles.inputPill}>
+        {audioFiles.map((file) => (
+          <View key={file.uri} style={styles.audioPill}>
+            <Ionicons name="musical-notes" size={16} color="#10B981" />
+            <Text style={styles.audioName} numberOfLines={1}>
+              {file.name}
+            </Text>
             <Pressable
-              onPress={() => void pickImage()}
-              disabled={busy}
-              accessibilityLabel="Bild auswählen"
-              style={styles.iconButton}
+              onPress={() => removeAudio(file.uri)}
+              accessibilityRole="button"
+              accessibilityLabel={t('thread.removeAudio')}
+              hitSlop={8}
             >
-              <Ionicons name="image-outline" size={22} color={busy ? colors.muted : colors.ink} />
-            </Pressable>
-            <TextInput
-              value={draft}
-              onChangeText={setDraft}
-              placeholder="Nachricht"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              multiline
-            />
-            <Pressable
-              onPress={() => void toggleMic()}
-              disabled={sending || transcribing || compressing}
-              accessibilityLabel="Mikrofon"
-              style={styles.iconButton}
-            >
-              <Ionicons
-                name={recording ? 'stop-circle-outline' : 'mic-outline'}
-                size={22}
-                color={recording ? colors.danger : colors.ink}
-              />
+              <Ionicons name="close" size={18} color="#8E95A2" />
             </Pressable>
           </View>
-          <Pressable
-            style={[styles.send, ((!draft.trim() && !attachment) || busy) && styles.dim]}
-            disabled={(!draft.trim() && !attachment) || busy}
-            onPress={() => void send(settings.provider)}
-            accessibilityRole="button"
-            accessibilityLabel="Senden"
-          >
-            <Ionicons name="arrow-up" size={22} color={colors.white} />
-          </Pressable>
+        ))}
+
+        <View style={[styles.composer, { paddingBottom: keyboardOpen ? 10 : Math.max(insets.bottom, 14) }]}>
+          {recording ? (
+            <View style={styles.recordBar}>
+              <Animated.View style={[styles.recordDot, { opacity: blink }]} />
+              <Text style={styles.recordTime}>{formatClock(recorderState.durationMillis)}</Text>
+              <View style={styles.recordSpacer} />
+              <Pressable
+                onPress={() => void cancelRecording()}
+                accessibilityRole="button"
+                accessibilityLabel={t('thread.cancelRecording')}
+                style={styles.iconButton}
+              >
+                <Ionicons name="trash-outline" size={22} color="#8E95A2" />
+              </Pressable>
+              <Pressable
+                style={styles.send}
+                onPress={() => void toggleMic()}
+                accessibilityRole="button"
+                accessibilityLabel={t('thread.finishRecording')}
+              >
+                <Ionicons name="checkmark" size={26} color={colors.white} />
+              </Pressable>
+            </View>
+          ) : (
+            <>
+              <View style={styles.inputPill}>
+                <Pressable
+                  onPress={() => void pickImage()}
+                  disabled={busy}
+                  accessibilityLabel={t('thread.pickImage')}
+                  style={styles.composerIcon}
+                >
+                  <Ionicons name="image-outline" size={22} color={busy ? colors.muted : colors.ink} />
+                </Pressable>
+                <Pressable
+                  onPress={() => void pickAudio()}
+                  disabled={busy}
+                  accessibilityLabel={t('thread.pickAudio')}
+                  style={styles.composerIcon}
+                >
+                  <Ionicons name="musical-notes-outline" size={22} color={busy ? colors.muted : colors.ink} />
+                </Pressable>
+                <TextInput
+                  value={draft}
+                  onChangeText={setDraft}
+                  placeholder={t('thread.message')}
+                  placeholderTextColor={colors.muted}
+                  style={styles.input}
+                  multiline
+                />
+                <Pressable
+                  onPress={() => void toggleMic()}
+                  disabled={sending || transcribing || compressing}
+                  accessibilityLabel={t('thread.mic')}
+                  style={styles.iconButton}
+                >
+                  <Ionicons name="mic-outline" size={22} color={colors.ink} />
+                </Pressable>
+              </View>
+              <Pressable
+                style={[styles.send, !canSend && styles.dim]}
+                disabled={!canSend}
+                onPress={() => void send(settings.provider)}
+                accessibilityRole="button"
+                accessibilityLabel={t('thread.send')}
+              >
+                <Ionicons name="send" size={20} color={colors.white} />
+              </Pressable>
+            </>
+          )}
         </View>
       </KeyboardAvoidingView>
 
@@ -691,28 +905,28 @@ export function ChatThreadScreen({
         <Pressable style={styles.menuBackdrop} onPress={() => setMenu(false)}>
           <View style={styles.menuCard}>
             <MenuItem
-              label="Personen-Kontext bearbeiten"
+              label={t('chat.editContext')}
               onPress={() => {
                 setMenu(false);
                 setEditing(true);
               }}
             />
             <MenuItem
-              label="Fakten & Termine aus Chat merken"
+              label={t('thread.remember')}
               onPress={() => {
                 setMenu(false);
                 void remember(settings.provider);
               }}
             />
             <MenuItem
-              label="Chat komprimieren"
+              label={t('thread.compressMenu')}
               onPress={() => {
                 setMenu(false);
                 setConfirmCompress(true);
               }}
             />
             <MenuItem
-              label="Backups"
+              label={t('thread.backups')}
               onPress={() => {
                 setMenu(false);
                 onOpenBackups();
@@ -722,6 +936,12 @@ export function ChatThreadScreen({
         </Pressable>
       ) : null}
 
+      <AvatarPreview
+        visible={avatarPreview}
+        name={chat.name}
+        imagePath={chat.avatarPath}
+        onClose={() => setAvatarPreview(false)}
+      />
       <ChatFormDialog
         visible={editing}
         title="Personen-Kontext bearbeiten"
@@ -732,18 +952,30 @@ export function ChatThreadScreen({
         initialFacts={chat.facts}
         initialEvents={chat.events}
         initialAvatar={chat.avatarPath}
+        initialMemoAudio={chat.memoAudioLanguage}
+        initialMemoOutput={chat.memoOutputLanguage}
         nameEditable={false}
-        confirmLabel="Speichern"
+        confirmLabel={t('common.save')}
         onCancel={() => setEditing(false)}
-        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar) =>
-          void saveContext(name, context, relationship, backgrounds, facts, events, avatar)
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput) =>
+          void saveContext(
+            name,
+            context,
+            relationship,
+            backgrounds,
+            facts,
+            events,
+            avatar,
+            memoAudio,
+            memoOutput,
+          )
         }
       />
       <ChoiceDialog
         visible={confirmCompress}
-        message="Der komplette Verlauf wird zuerst als Backup gesichert. Danach ersetzt eine Zusammenfassung den aktiven Chat. Der Personen-Kontext bleibt erhalten. Neue Fakten und Termine werden dabei ergänzt."
-        confirmLabel="Ja"
-        cancelLabel="Abbrechen"
+        message={t('thread.compressConfirm')}
+        confirmLabel={t('common.yes')}
+        cancelLabel={t('common.cancel')}
         onCancel={() => setConfirmCompress(false)}
         onConfirm={() => {
           setConfirmCompress(false);
@@ -752,9 +984,9 @@ export function ChatThreadScreen({
       />
       <ChoiceDialog
         visible={limitPrompt}
-        message="Der Chatverlauf ist zu lang für eine Anfrage. Soll ich ihn jetzt automatisch komprimieren und als Backup sichern?"
-        confirmLabel="Ja"
-        cancelLabel="Abbrechen"
+        message={t('thread.limitConfirm')}
+        confirmLabel={t('common.yes')}
+        cancelLabel={t('common.cancel')}
         onCancel={() => setLimitPrompt(false)}
         onConfirm={() => {
           setLimitPrompt(false);
@@ -763,10 +995,10 @@ export function ChatThreadScreen({
       />
       <ChoiceDialog
         visible={fallback != null}
-        message="Groq hat einen Fehler zurückgegeben. Möchtest du es stattdessen über OpenAI versuchen?"
+        message={t('thread.groqFallback')}
         detail={fallback?.detail}
-        confirmLabel="Ja"
-        cancelLabel="Abbrechen"
+        confirmLabel={t('common.yes')}
+        cancelLabel={t('common.cancel')}
         onConfirm={retryFallback}
         onCancel={() => {
           const detail = fallback?.detail;
@@ -778,7 +1010,7 @@ export function ChatThreadScreen({
         <View style={styles.busyCover}>
           <ActivityIndicator color={colors.white} />
           <Text style={styles.busyText}>
-            {compressing ? 'Chat wird komprimiert …' : 'Fakten und Termine werden erkannt …'}
+            {compressing ? t('thread.compressing') : t('thread.remembering')}
           </Text>
         </View>
       ) : null}
@@ -786,11 +1018,18 @@ export function ChatThreadScreen({
   );
 }
 
+function formatClock(millis: number): string {
+  const total = Math.max(0, Math.floor(millis / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 function memoryNotice(facts: number, events: number): string {
   const parts: string[] = [];
-  if (facts > 0) parts.push(facts === 1 ? '1 Fakt' : `${facts} Fakten`);
-  if (events > 0) parts.push(events === 1 ? '1 Termin' : `${events} Termine`);
-  return parts.length ? `${parts.join(' und ')} ergänzt.` : 'Keine neuen Fakten oder Termine erkannt.';
+  if (facts > 0) parts.push(facts === 1 ? tf('thread.factOne') : tf('thread.facts', { count: facts }));
+  if (events > 0) parts.push(events === 1 ? tf('thread.eventOne') : tf('thread.events', { count: events }));
+  return parts.length ? tf('thread.memoryAdded', { items: parts.join(tf('thread.memoryJoin')) }) : tf('thread.memoryNone');
 }
 
 function MenuItem({ label, onPress }: { label: string; onPress: () => void }) {
@@ -855,20 +1094,55 @@ function makeStyles(colors: Palette) {
   },
   removeText: { color: colors.white, fontSize: 12, fontWeight: '700' },
   recording: { color: colors.accent, paddingHorizontal: spacing.lg, marginBottom: spacing.xs, fontWeight: '700' },
+  audioPill: {
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.xs,
+    minHeight: 40,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.card,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  audioName: { flex: 1, color: colors.ink, fontSize: 14, fontWeight: '600' },
+  composerIcon: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
   styleRow: { alignItems: 'center', marginBottom: spacing.sm },
   styleChip: {
     minHeight: 34,
     borderRadius: 999,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
   },
-  styleChipOn: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
-  styleChipOff: { backgroundColor: colors.card, borderColor: colors.line },
+  styleChipOn: { backgroundColor: '#10B981' },
+  styleChipOff: { backgroundColor: '#181B20' },
   styleChipText: { fontSize: 14, fontWeight: '700' },
-  styleChipTextOn: { color: colors.accentPressed },
-  styleChipTextOff: { color: colors.muted },
+  styleChipTextOn: { color: '#FFFFFF' },
+  styleChipTextOff: { color: '#8E95A2' },
+  recordBar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 52,
+    borderRadius: 26,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.card,
+    paddingLeft: 16,
+    paddingRight: 4,
+  },
+  recordDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#EF4444',
+    marginRight: 10,
+  },
+  recordTime: { color: colors.ink, fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  recordSpacer: { flex: 1 },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',

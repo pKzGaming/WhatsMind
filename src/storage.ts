@@ -3,12 +3,14 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 
 import { createId, previewText } from './format';
+import { tf } from './i18n';
+import { normalizeChatAudio, normalizeChatOutput, type ChatAudioLanguage, type ChatOutputLanguage } from './languages';
 import {
-  backgroundLabel,
   normalizeBackgrounds,
   normalizeEntries,
   normalizeRelationship,
-  relationshipLabel,
+  relationshipSearchText,
+  backgroundSearchText,
   type AvatarChoice,
   type BackgroundId,
   type ChatBackup,
@@ -78,7 +80,7 @@ export async function compressedImageBase64(sourceUri: string): Promise<string> 
 export async function readImageBase64(imagePath: string): Promise<string> {
   const file = new File(childDir('images'), imagePath);
   if (!file.exists) {
-    throw new Error('Das gespeicherte Bild wurde nicht gefunden.');
+    throw new Error(tf('error.imageMissing'));
   }
   return file.base64();
 }
@@ -99,7 +101,7 @@ export async function storeCompressedImage(sourceUri: string): Promise<string> {
   const size = fileSize(destination.uri);
   if (size != null && size > MAX_IMAGE_BYTES) {
     if (destination.exists) destination.delete();
-    throw new Error('Das Bild konnte nicht unter 4 MB komprimiert werden.');
+    throw new Error(tf('error.imageCompress'));
   }
   return name;
 }
@@ -127,7 +129,7 @@ async function compressUnderLimit(uri: string): Promise<string> {
 
   const lastSize = fileSize(lastUri);
   if (lastSize != null && lastSize <= MAX_IMAGE_BYTES) return lastUri;
-  throw new Error('Das Bild konnte nicht unter 4 MB komprimiert werden.');
+  throw new Error(tf('error.imageCompress'));
 }
 
 function transcriptsFile(): File {
@@ -195,14 +197,14 @@ function summaryFrom(record: ChatRecord): ChatSummary {
   const latest = [...record.messages]
     .reverse()
     .find((message) => message.role !== 'note' && (message.text.trim() || message.imagePath));
-  let preview = 'Noch keine Nachrichten';
-  if (latest?.imagePath && !latest.text.trim()) preview = 'Screenshot';
+  let preview = 'chat.emptyPreview';
+  if (latest?.imagePath && !latest.text.trim()) preview = 'chat.screenshot';
   else if (latest?.text.trim()) preview = previewText(latest.text);
   const haystack = [
     record.name,
     record.context,
-    relationshipLabel(normalizeRelationship(record.relationship)),
-    ...normalizeBackgrounds(record.backgrounds).map((id) => backgroundLabel(id)),
+    relationshipSearchText(normalizeRelationship(record.relationship)),
+    ...normalizeBackgrounds(record.backgrounds).map((id) => backgroundSearchText(id)),
     ...normalizeEntries(record.facts).map((entry) => entry.text),
     ...normalizeEntries(record.events).map((entry) => entry.text),
     ...record.messages.flatMap((message) => [message.text, message.imageDescription ?? '']),
@@ -243,6 +245,8 @@ async function readChatFile(file: File): Promise<ChatRecord | null> {
       facts: normalizeEntries(parsed.facts),
       events: normalizeEntries(parsed.events),
       avatarPath: typeof parsed.avatarPath === 'string' && parsed.avatarPath ? parsed.avatarPath : null,
+      memoAudioLanguage: normalizeChatAudio(parsed.memoAudioLanguage),
+      memoOutputLanguage: normalizeChatOutput(parsed.memoOutputLanguage),
       pinned: Boolean(parsed.pinned),
       pinnedAt: typeof parsed.pinnedAt === 'number' ? parsed.pinnedAt : null,
     };
@@ -287,6 +291,8 @@ export async function saveChat(
     facts: normalizeEntries(record.facts),
     events: normalizeEntries(record.events),
     avatarPath: typeof record.avatarPath === 'string' && record.avatarPath ? record.avatarPath : null,
+    memoAudioLanguage: normalizeChatAudio(record.memoAudioLanguage),
+    memoOutputLanguage: normalizeChatOutput(record.memoOutputLanguage),
     pinned: Boolean(record.pinned),
     pinnedAt: record.pinnedAt ?? null,
     updatedAt: options?.touch === false ? record.updatedAt : Date.now(),
@@ -323,6 +329,8 @@ export async function createChat(
   facts: ProfileEntry[] = [],
   events: ProfileEntry[] = [],
   avatar: AvatarChoice = { action: 'keep' },
+  memoAudioLanguage: ChatAudioLanguage = 'global',
+  memoOutputLanguage: ChatOutputLanguage = 'default',
 ): Promise<ChatRecord> {
   const now = Date.now();
   const avatarPath = await resolveAvatar(null, avatar);
@@ -335,6 +343,8 @@ export async function createChat(
     facts: normalizeEntries(facts),
     events: normalizeEntries(events),
     avatarPath,
+    memoAudioLanguage: normalizeChatAudio(memoAudioLanguage),
+    memoOutputLanguage: normalizeChatOutput(memoOutputLanguage),
     createdAt: now,
     updatedAt: now,
     pinned: false,

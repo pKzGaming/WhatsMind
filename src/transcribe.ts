@@ -1,4 +1,8 @@
-import { errorFromResponse, ProviderRequestError } from './providerError';
+import * as FileSystem from 'expo-file-system/legacy';
+
+import { tf } from './i18n';
+import { normalizeDetectedLanguage, type AudioLanguageSetting, type SpeechLanguageId } from './languages';
+import { cleanServerMessage, friendlyStatus, ProviderRequestError } from './providerError';
 import type { ProviderId, UploadPart } from './types';
 
 export { ProviderRequestError };
@@ -14,62 +18,104 @@ const PROVIDERS = {
   },
 } as const;
 
-type ReactNativeFile = {
-  uri: string;
-  name: string;
-  type: string;
+const MIME_BY_EXTENSION: Record<string, string> = {
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.wav': 'audio/wav',
 };
+
+function fileExtension(value: string): string {
+  const clean = value.split('?')[0].split('#')[0];
+  const match = /\.[a-z0-9]+$/i.exec(clean);
+  return match ? match[0].toLowerCase() : '';
+}
+
+function stagedExtension(file: UploadPart): string {
+  const fromUri = fileExtension(file.uri);
+  const fromName = fileExtension(file.name);
+  if (fromUri === '.opus' || fromName === '.opus') return '.ogg';
+  return fromName || fromUri || '.m4a';
+}
+
+async function stageAudio(file: UploadPart): Promise<string> {
+  const cache = FileSystem.cacheDirectory;
+  if (!cache) {
+    throw new ProviderRequestError(tf('error.noCache'), null);
+  }
+  const target = `${cache}whatsmind-upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${stagedExtension(file)}`;
+  await FileSystem.copyAsync({ from: file.uri, to: target });
+  return target;
+}
+
+function transcriptFromBody(body: string): { text: string; language: SpeechLanguageId | null } {
+  const trimmed = body.trim();
+  if (!trimmed) return { text: '', language: null };
+  try {
+    const parsed = JSON.parse(trimmed) as { text?: unknown; language?: unknown };
+    if (typeof parsed.text === 'string' && parsed.text.trim()) {
+      return { text: parsed.text.trim(), language: normalizeDetectedLanguage(parsed.language) };
+    }
+  } catch {
+    // Manche Antworten enthalten den Text direkt.
+  }
+  return { text: trimmed, language: null };
+}
 
 export async function transcribeAudio(
   file: UploadPart,
   provider: ProviderId,
   apiKey: string,
-): Promise<string> {
+  language: AudioLanguageSetting = 'auto',
+): Promise<{ text: string; language: SpeechLanguageId | null }> {
   const endpoint = PROVIDERS[provider];
-  const body = new FormData();
-  const payload: ReactNativeFile = {
-    uri: file.uri,
-    name: file.name,
-    type: file.mimeType,
-  };
+  const isGroq = provider === 'groq';
+  let stagedUri = '';
 
-  body.append('file', payload as unknown as Blob);
-  body.append('model', endpoint.model);
-  body.append('language', 'de');
-  body.append('response_format', 'json');
-
-  let response: Response;
   try {
-    response = await fetch(endpoint.url, {
-      method: 'POST',
+    stagedUri = await stageAudio(file);
+    const extension = fileExtension(stagedUri);
+    const response = await FileSystem.uploadAsync(endpoint.url, stagedUri, {
+      uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+      fieldName: 'file',
+      mimeType: MIME_BY_EXTENSION[extension] ?? file.mimeType,
       headers: {
         Authorization: `Bearer ${apiKey}`,
         Accept: 'application/json',
       },
-      body,
+      parameters: {
+        model: isGroq ? 'whisper-large-v3' : 'whisper-1',
+        response_format: 'verbose_json',
+        ...(language === 'auto' ? {} : { language }),
+      },
     });
-  } catch {
+
+    if (response.status < 200 || response.status > 299) {
+      const serverMessage = cleanServerMessage(response.body);
+      throw new ProviderRequestError(
+        serverMessage || friendlyStatus(response.status, ''),
+        response.status,
+      );
+    }
+
+    const transcript = transcriptFromBody(response.body);
+    if (!transcript.text) {
+      throw new ProviderRequestError(tf('error.empty'), response.status);
+    }
+    return transcript;
+  } catch (caught) {
+    if (caught instanceof ProviderRequestError) throw caught;
+    const detail = caught instanceof Error ? caught.message.trim() : '';
     throw new ProviderRequestError(
-      'Keine Verbindung zum Dienst. Prüfe deine Internetverbindung.',
+      detail || tf('error.offline'),
       null,
     );
+  } finally {
+    if (stagedUri) {
+      await FileSystem.deleteAsync(stagedUri, { idempotent: true }).catch(() => undefined);
+    }
   }
-
-  if (!response.ok) {
-    throw await errorFromResponse(response);
-  }
-
-  let data: { text?: unknown };
-  try {
-    data = (await response.json()) as { text?: unknown };
-  } catch {
-    throw new ProviderRequestError('Die Antwort des Dienstes konnte nicht gelesen werden.', response.status);
-  }
-
-  const text = typeof data.text === 'string' ? data.text.trim() : '';
-  if (!text) {
-    throw new ProviderRequestError('Die Antwort enthielt keinen Text.', response.status);
-  }
-
-  return text;
 }

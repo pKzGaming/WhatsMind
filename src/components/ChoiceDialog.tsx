@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 
 import { spacing, useColors, type Palette } from '../theme';
 
@@ -9,6 +10,7 @@ type Props = {
   detail?: string;
   confirmLabel: string;
   cancelLabel: string;
+  destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -19,6 +21,7 @@ export function ChoiceDialog({
   detail,
   confirmLabel,
   cancelLabel,
+  destructive = false,
   onConfirm,
   onCancel,
 }: Props) {
@@ -35,6 +38,7 @@ export function ChoiceDialog({
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel={cancelLabel} />
         <View style={styles.card}>
+          {destructive ? <Ionicons name="trash-outline" size={28} color="#EF4444" /> : null}
           <Text style={styles.message}>{message}</Text>
           {detail ? <Text style={styles.detail}>{detail}</Text> : null}
           <View style={styles.actions}>
@@ -46,7 +50,11 @@ export function ChoiceDialog({
               <Text style={styles.cancelText}>{cancelLabel}</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.confirm, pressed && styles.confirmPressed]}
+              style={({ pressed }) => [
+                styles.confirm,
+                destructive && styles.confirmDanger,
+                pressed && styles.confirmPressed,
+              ]}
               onPress={onConfirm}
               accessibilityRole="button"
             >
@@ -63,7 +71,7 @@ function makeStyles(colors: Palette) {
   return StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(27, 25, 20, 0.48)',
+    backgroundColor: 'rgba(15, 17, 21, 0.72)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: spacing.lg,
@@ -71,11 +79,12 @@ function makeStyles(colors: Palette) {
   card: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: colors.card,
+    backgroundColor: '#181B20',
     borderRadius: 22,
     padding: spacing.lg,
     borderWidth: 1,
-    borderColor: colors.line,
+    borderColor: '#262A33',
+    gap: spacing.sm,
   },
   message: {
     color: colors.ink,
@@ -110,7 +119,10 @@ function makeStyles(colors: Palette) {
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.accent,
+    backgroundColor: '#10B981',
+  },
+  confirmDanger: {
+    backgroundColor: '#EF4444',
   },
   confirmPressed: {
     backgroundColor: colors.accentPressed,
