@@ -84,6 +84,7 @@ type Props = {
   onBack: () => void;
   onOpenBackups: () => void;
   onMissing: () => void;
+  onComposerChange?: (chatId: string, composer: { text: string; images: string[]; audio: LocalAudio[] }) => void;
 };
 
 const VOICE_RECORDING: RecordingOptions = {
@@ -127,6 +128,7 @@ export function ChatThreadScreen({
   onBack,
   onOpenBackups,
   onMissing,
+  onComposerChange,
 }: Props) {
   const { t, locale } = useI18n();
   const colors = useColors();
@@ -162,10 +164,12 @@ export function ChatThreadScreen({
   const keptImages = useRef(new Set<string>());
   const recordingRef = useRef(false);
   const onMissingRef = useRef(onMissing);
+  const onComposerChangeRef = useRef(onComposerChange);
   const importStarted = useRef(false);
   attachmentRef.current = attachments;
   recordingRef.current = recording;
   onMissingRef.current = onMissing;
+  onComposerChangeRef.current = onComposerChange;
 
   useEffect(() => {
     let active = true;
@@ -209,10 +213,11 @@ export function ChatThreadScreen({
   }, [blink, recording]);
 
   useEffect(() => {
+    onComposerChangeRef.current?.(chatId, { text: draft, images: attachments, audio: audioFiles });
+  }, [chatId, draft, attachments, audioFiles]);
+
+  useEffect(() => {
     return () => {
-      for (const pending of attachmentRef.current) {
-        if (!keptImages.current.has(pending)) void deleteStoredImage(pending);
-      }
       if (recordingRef.current) void recorder.stop();
     };
   }, [recorder]);
@@ -404,11 +409,8 @@ export function ChatThreadScreen({
             outputLanguage: languages.output,
             personName: chat.name,
           });
-          parts.push(
-            audioFiles.length > 1
-              ? t('thread.memoOne', { index: index + 1, name: file.name, text: transcript.text })
-              : transcript.text,
-          );
+          const sender = file.fromMe ? t('thread.fromMe') : t('thread.fromPerson', { name: chat.name });
+          parts.push(t('thread.memoLabeled', { index: index + 1, sender, text: transcript.text }));
         }
         spoken = parts.join('\n\n');
       }
@@ -498,6 +500,7 @@ export function ChatThreadScreen({
         name: asset.name || 'sprachnachricht',
         mimeType: asset.mimeType || 'application/octet-stream',
         size: asset.size ?? null,
+        fromMe: false,
       }));
       setAudioFiles((current) => {
         const seen = new Set(current.map((file) => file.uri));
@@ -507,6 +510,12 @@ export function ChatThreadScreen({
     } catch {
       setError(t('thread.audioPickFailed'));
     }
+  }
+
+  function toggleAudioSender(uri: string) {
+    setAudioFiles((current) =>
+      current.map((file) => (file.uri === uri ? { ...file, fromMe: !file.fromMe } : file)),
+    );
   }
 
   function removeAudio(uri: string) {
@@ -1028,22 +1037,36 @@ export function ChatThreadScreen({
           </Pressable>
         </View>
 
-        {audioFiles.map((file) => (
-          <View key={file.uri} style={styles.audioPill}>
-            <Ionicons name="musical-notes" size={16} color="#10B981" />
-            <Text style={styles.audioName} numberOfLines={1}>
-              {file.name}
-            </Text>
-            <Pressable
-              onPress={() => removeAudio(file.uri)}
-              accessibilityRole="button"
-              accessibilityLabel={t('thread.removeAudio')}
-              hitSlop={8}
-            >
-              <Ionicons name="close" size={18} color="#8E95A2" />
-            </Pressable>
-          </View>
-        ))}
+        {audioFiles.map((file) => {
+          const fromMe = Boolean(file.fromMe);
+          const sender = fromMe ? t('thread.fromMe') : t('thread.fromPerson', { name: chat?.name ?? '' });
+          return (
+            <View key={file.uri} style={styles.audioPill}>
+              <Ionicons name="musical-notes" size={16} color="#10B981" />
+              <Text style={styles.audioName} numberOfLines={1}>
+                {file.name}
+              </Text>
+              <Pressable
+                onPress={() => toggleAudioSender(file.uri)}
+                accessibilityRole="button"
+                accessibilityLabel={sender}
+                style={[styles.senderBadge, fromMe ? styles.senderBadgeMine : styles.senderBadgeTheirs]}
+              >
+                <Text style={[styles.senderBadgeText, fromMe ? styles.senderBadgeTextMine : styles.senderBadgeTextTheirs]} numberOfLines={1}>
+                  {sender}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => removeAudio(file.uri)}
+                accessibilityRole="button"
+                accessibilityLabel={t('thread.removeAudio')}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={18} color="#8E95A2" />
+              </Pressable>
+            </View>
+          );
+        })}
 
         <View style={[styles.composer, { paddingBottom: keyboardOpen ? 10 : Math.max(insets.bottom, 14) }]}>
           {recording ? (
@@ -1334,6 +1357,17 @@ function makeStyles(colors: Palette) {
     gap: 8,
   },
   audioName: { flex: 1, color: colors.ink, fontSize: 14, fontWeight: '600' },
+  senderBadge: {
+    maxWidth: 132,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  senderBadgeTheirs: { backgroundColor: colors.line },
+  senderBadgeMine: { backgroundColor: '#10B981' },
+  senderBadgeText: { fontSize: 12, fontWeight: '700' },
+  senderBadgeTextTheirs: { color: colors.muted },
+  senderBadgeTextMine: { color: '#FFFFFF' },
   composerIcon: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
   styleRow: { alignItems: 'center', marginBottom: spacing.sm },
   styleChip: {

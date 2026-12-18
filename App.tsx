@@ -105,6 +105,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   const [backupId, setBackupId] = useState<string | null>(null);
   const [target, setTarget] = useState<ShareTarget | null>(null);
   const [creating, setCreating] = useState(false);
+  const composersRef = useRef<Record<string, { text: string; images: string[]; audio: LocalAudio[] }>>({});
   const seen = useRef<ShareIntent | null>(null);
   const resetRef = useRef(resetShareIntent);
   const targetRef = useRef<ShareTarget | null>(null);
@@ -256,9 +257,28 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   }, [tab, overlay, chatId]);
 
   function openThread(id: string, text?: string, imageNames?: string[] | null, audio?: LocalAudio[] | null) {
-    setDraftText(text);
-    setDraftImages(imageNames ?? null);
-    setDraftAudio(audio ?? null);
+    const pending = composersRef.current[id];
+    const nextText = text?.trim()
+      ? pending?.text.trim()
+        ? `${pending.text.trim()}\n${text.trim()}`
+        : text.trim()
+      : pending?.text;
+    const nextImages = [...(pending?.images ?? [])];
+    for (const name of imageNames ?? []) {
+      if (nextImages.length >= 3) break;
+      if (!nextImages.includes(name)) nextImages.push(name);
+    }
+    const nextAudio = [...(pending?.audio ?? [])];
+    const seenAudio = new Set(nextAudio.map((file) => file.uri));
+    for (const file of audio ?? []) {
+      if (seenAudio.has(file.uri)) continue;
+      seenAudio.add(file.uri);
+      nextAudio.push(file);
+    }
+    composersRef.current[id] = { text: nextText ?? '', images: nextImages, audio: nextAudio };
+    setDraftText(nextText);
+    setDraftImages(nextImages.length ? nextImages : null);
+    setDraftAudio(nextAudio.length ? nextAudio : null);
     setThreadToken(Date.now());
     setChatId(id);
     setOverlay('none');
@@ -390,6 +410,9 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
                 draftImages={draftImages}
                 draftAudio={draftAudio}
                 importSource={importJob}
+                onComposerChange={(id, composer) => {
+                  composersRef.current[id] = composer;
+                }}
                 onBack={() => {
                   setImportJob(null);
                   setChatId(null);

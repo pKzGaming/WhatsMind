@@ -21,6 +21,7 @@ export type LocalAudio = {
   name: string;
   mimeType: string;
   size: number | null;
+  fromMe?: boolean;
 };
 
 export type UploadPart = {
