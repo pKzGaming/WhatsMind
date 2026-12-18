@@ -141,7 +141,9 @@ export function ChatFormDialog({
     try {
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        quality: 1,
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
       });
       if (picked.canceled || !picked.assets[0]) return;
       setPickedUri(picked.assets[0].uri);
