@@ -1,0 +1,77 @@
+import { useMemo } from 'react';
+import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { spacing, useColors, type Palette } from '../theme';
+import type { ReleaseInfo } from '../updates';
+
+export function UpdateDialog({
+  release,
+  onClose,
+}: {
+  release: ReleaseInfo | null;
+  onClose: () => void;
+}) {
+  const colors = useColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  if (!release) return null;
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <View style={styles.card}>
+          <Text style={styles.title}>Neue App-Version verfügbar!</Text>
+          <Text style={styles.version}>Version {release.version}</Text>
+          <ScrollView style={styles.notes}>
+            <Text style={styles.body}>{release.notes || 'Für diese Version liegen keine Release-Notizen vor.'}</Text>
+          </ScrollView>
+          <Pressable
+            style={styles.confirm}
+            onPress={() => {
+              void Linking.openURL(release.apkUrl ?? release.pageUrl);
+              onClose();
+            }}
+            accessibilityRole="button"
+          >
+            <Text style={styles.confirmText}>Update herunterladen</Text>
+          </Pressable>
+          <Pressable style={styles.cancel} onPress={onClose} accessibilityRole="button">
+            <Text style={styles.cancelText}>Später</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function makeStyles(colors: Palette) {
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(20, 16, 12, 0.45)',
+      justifyContent: 'center',
+      padding: spacing.lg,
+    },
+    card: {
+      backgroundColor: colors.card,
+      borderRadius: 22,
+      padding: spacing.lg,
+      gap: spacing.sm,
+      maxHeight: '80%',
+    },
+    title: { color: colors.ink, fontSize: 22, fontWeight: '700' },
+    version: { color: colors.accent, fontSize: 15, fontWeight: '700' },
+    notes: { maxHeight: 220 },
+    body: { color: colors.ink, fontSize: 15, lineHeight: 22 },
+    confirm: {
+      minHeight: 50,
+      borderRadius: 14,
+      backgroundColor: colors.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: spacing.sm,
+    },
+    confirmText: { color: colors.white, fontSize: 16, fontWeight: '700' },
+    cancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+    cancelText: { color: colors.muted, fontSize: 16, fontWeight: '700' },
+  });
+}

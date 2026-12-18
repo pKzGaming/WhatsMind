@@ -1,17 +1,27 @@
 {
   "expo": {
-    "name": "VoiceToText",
-    "slug": "VoiceToText",
+    "name": "WhatsMind",
+    "slug": "WhatsMind",
+    "scheme": "whatsmind",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.pkzgaming.whatsmind"
     },
     "android": {
+      "package": "com.pkzgaming.whatsmind",
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "RECORD_AUDIO",
+        "READ_MEDIA_IMAGES",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#146C54",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -20,6 +30,42 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "githubRepo": "pKzGaming/WhatsMind"
+    },
+    "plugins": [
+      "expo-dev-client",
+      "expo-secure-store",
+      "expo-local-authentication",
+      [
+        "expo-share-intent",
+        {
+          "disableIOS": true,
+          "androidIntentFilters": [
+            "audio/*",
+            "application/ogg",
+            "image/*"
+          ],
+          "androidMultiIntentFilters": [
+            "audio/*",
+            "image/*"
+          ]
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "WhatsMind nutzt das Mikrofon, um gesprochene Nachrichten im Chat in Text umzuwandeln."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "WhatsMind benötigt Zugriff auf deine Bilder, damit du Screenshots in einen Chat legen kannst."
+        }
+      ],
+      "expo-sharing"
+    ]
   }
 }
