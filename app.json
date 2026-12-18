@@ -3,7 +3,7 @@
     "name": "WhatsMind",
     "slug": "WhatsMind",
     "scheme": "whatsmind",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -36,7 +36,7 @@
     },
     "extra": {
       "githubRepo": "pKzGaming/WhatsMind",
-      "appVersion": "1.2.1",
+      "appVersion": "1.2.2",
       "eas": {
         "projectId": "7483e49e-e60e-4be2-9b26-d9946bdb24c0"
       }

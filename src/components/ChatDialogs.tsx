@@ -24,6 +24,7 @@ import {
   type ChatOutputLanguage,
 } from '../languages';
 import { imageUri } from '../storage';
+import { AvatarCropper } from './AvatarCropper';
 import { LanguageField } from './LanguageField';
 import { spacing, useColors, type Palette } from '../theme';
 import {
@@ -120,6 +121,8 @@ export function ChatFormDialog({
   const [memoOutput, setMemoOutput] = useState<ChatOutputLanguage>(initialMemoOutput);
   const [openMenu, setOpenMenu] = useState<'relationship' | 'backgrounds' | 'memoAudio' | 'memoOutput' | null>(null);
   const [pickedUri, setPickedUri] = useState<string | null>(null);
+  const [cropUri, setCropUri] = useState<string | null>(null);
+  const [openChildren, setOpenChildren] = useState<string[]>([]);
   const [removedAvatar, setRemovedAvatar] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -141,6 +144,8 @@ export function ChatFormDialog({
     setMemoOutput(normalizeChatOutput(initialMemoOutput));
     setOpenMenu(null);
     setPickedUri(null);
+    setCropUri(null);
+    setOpenChildren([]);
     setRemovedAvatar(false);
     setError(null);
   }, [
@@ -168,8 +173,8 @@ export function ChatFormDialog({
         quality: 0.9,
       });
       if (picked.canceled || !picked.assets[0]) return;
-      setPickedUri(picked.assets[0].uri);
-      setRemovedAvatar(false);
+      setCropUri(picked.assets[0].uri);
+      setError(null);
     } catch {
       setError(t('form.avatarFailed'));
     }
@@ -291,7 +296,13 @@ export function ChatFormDialog({
   }
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel} statusBarTranslucent>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={cropUri ? () => setCropUri(null) : onCancel}
+      statusBarTranslucent
+    >
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
@@ -427,87 +438,120 @@ export function ChatFormDialog({
             <Text style={styles.label}>{t('form.children')}</Text>
             <Pressable
               style={styles.childPlus}
-              onPress={() =>
+              onPress={() => {
+                const id = createId();
                 setChildren((current) => [
                   ...current,
-                  { id: createId(), name: '', birthDate: '', age: '', fatherName: '', fatherRelation: 'ex' },
-                ])
-              }
+                  { id, name: '', birthDate: '', age: '', fatherName: '', fatherRelation: 'ex' },
+                ]);
+                setOpenChildren((current) => [...current, id]);
+              }}
               accessibilityRole="button"
               accessibilityLabel={t('form.addChild')}
             >
               <Text style={styles.plusText}>+</Text>
             </Pressable>
           </View>
-          {children.map((child) => (
-            <View key={child.id} style={styles.childCard}>
-              <TextInput
-                value={child.name}
-                onChangeText={(value) => updateChild(child.id, { name: value })}
-                placeholder={t('form.childName')}
-                placeholderTextColor={colors.muted}
-                style={styles.input}
-              />
-              <View style={styles.birthRow}>
-                <TextInput
-                  value={child.birthDate}
-                  onChangeText={(value) => updateChild(child.id, { birthDate: value, age: value.trim() ? '' : child.age })}
-                  placeholder={t('form.childBirth')}
-                  placeholderTextColor={colors.muted}
-                  style={[styles.input, styles.birthInput]}
-                  keyboardType="numbers-and-punctuation"
-                />
-                <AgeText birthDate={child.birthDate} styles={styles} />
-              </View>
-              {ageFromBirthDate(child.birthDate) == null ? (
-                <TextInput
-                  value={child.age}
-                  onChangeText={(value) => updateChild(child.id, { age: value })}
-                  placeholder={t('form.childAge')}
-                  placeholderTextColor={colors.muted}
-                  style={styles.input}
-                />
-              ) : null}
-              <TextInput
-                value={child.fatherName}
-                onChangeText={(value) => updateChild(child.id, { fatherName: value })}
-                placeholder={t('form.fatherPlaceholder')}
-                placeholderTextColor={colors.muted}
-                style={styles.input}
-                accessibilityLabel={t('form.fatherName')}
-              />
-              <Text style={styles.relationLabel}>{t('form.fatherRelation')}</Text>
-              <View style={styles.relationRow}>
-                {FATHER_RELATIONS.map((item) => {
-                  const selected = (child.fatherRelation ?? 'ex') === item.id;
-                  return (
+          {children.map((child) => {
+            const open = openChildren.includes(child.id);
+            const summary = childSummary(child, t);
+            return (
+              <View key={child.id} style={styles.childCard}>
+                <Pressable
+                  style={styles.childToggle}
+                  onPress={() =>
+                    setOpenChildren((current) =>
+                      current.includes(child.id) ? current.filter((id) => id !== child.id) : [...current, child.id],
+                    )
+                  }
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: open }}
+                  accessibilityLabel={open ? t('form.collapseChild') : summary}
+                >
+                  <Text style={styles.childToggleText} numberOfLines={1}>
+                    {summary}
+                  </Text>
+                  {open ? <Text style={styles.childCollapse}>{t('form.collapseChild')}</Text> : null}
+                  <Text style={styles.childArrow}>{open ? '▲' : '▼'}</Text>
+                </Pressable>
+                {open ? (
+                  <>
+                    <TextInput
+                      value={child.name}
+                      onChangeText={(value) => updateChild(child.id, { name: value })}
+                      placeholder={t('form.childName')}
+                      placeholderTextColor={colors.muted}
+                      style={styles.input}
+                    />
+                    <View style={styles.birthRow}>
+                      <TextInput
+                        value={child.birthDate}
+                        onChangeText={(value) => updateChild(child.id, { birthDate: value, age: value.trim() ? '' : child.age })}
+                        placeholder={t('form.childBirth')}
+                        placeholderTextColor={colors.muted}
+                        style={[styles.input, styles.birthInput]}
+                        keyboardType="numbers-and-punctuation"
+                      />
+                      <AgeText birthDate={child.birthDate} styles={styles} />
+                    </View>
+                    {ageFromBirthDate(child.birthDate) == null ? (
+                      <TextInput
+                        value={child.age}
+                        onChangeText={(value) => updateChild(child.id, { age: value })}
+                        placeholder={t('form.childAge')}
+                        placeholderTextColor={colors.muted}
+                        style={styles.input}
+                      />
+                    ) : null}
+                    <TextInput
+                      value={child.fatherName}
+                      onChangeText={(value) => updateChild(child.id, { fatherName: value })}
+                      placeholder={t('form.fatherPlaceholder')}
+                      placeholderTextColor={colors.muted}
+                      style={styles.input}
+                      accessibilityLabel={t('form.fatherName')}
+                    />
+                    <Text style={styles.relationLabel}>{t('form.fatherRelation')}</Text>
+                    <View style={styles.relationRow}>
+                      {FATHER_RELATIONS.map((item) => {
+                        const selected = (child.fatherRelation ?? 'ex') === item.id;
+                        return (
+                          <Pressable
+                            key={item.id}
+                            style={[styles.relationChip, selected && styles.relationChipOn]}
+                            onPress={() => updateChild(child.id, { fatherRelation: item.id as FatherRelationId })}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected }}
+                          >
+                            <Text style={[styles.relationChipText, selected && styles.relationChipTextOn]}>{t(`father.${item.id}`)}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <Text style={styles.childSummary}>
+                      {t('form.childFatherLine', {
+                        child: child.name.trim() || t('form.children'),
+                        father: child.fatherName.trim() || ((child.fatherRelation ?? 'ex') === 'user' ? t('father.user') : t('form.fatherName')),
+                        relation:
+                          (child.fatherRelation ?? 'ex') === 'ex'
+                            ? t('father.exNote')
+                            : t(`father.${child.fatherRelation ?? 'ex'}`),
+                      })}
+                    </Text>
                     <Pressable
-                      key={item.id}
-                      style={[styles.relationChip, selected && styles.relationChipOn]}
-                      onPress={() => updateChild(child.id, { fatherRelation: item.id as FatherRelationId })}
+                      onPress={() => {
+                        setChildren((current) => current.filter((item) => item.id !== child.id));
+                        setOpenChildren((current) => current.filter((id) => id !== child.id));
+                      }}
                       accessibilityRole="button"
-                      accessibilityState={{ selected }}
                     >
-                      <Text style={[styles.relationChipText, selected && styles.relationChipTextOn]}>{t(`father.${item.id}`)}</Text>
+                      <Text style={styles.avatarRemove}>{t('form.removeChild')}</Text>
                     </Pressable>
-                  );
-                })}
+                  </>
+                ) : null}
               </View>
-              <Text style={styles.childSummary}>
-                {t('form.childFatherLine', {
-                  child: child.name.trim() || t('form.children'),
-                  father: child.fatherName.trim() || ((child.fatherRelation ?? 'ex') === 'user' ? t('father.user') : t('form.fatherName')),
-                  relation:
-                    (child.fatherRelation ?? 'ex') === 'ex'
-                      ? t('father.exNote')
-                      : t(`father.${child.fatherRelation ?? 'ex'}`),
-                })}
-              </Text>
-              <Pressable onPress={() => setChildren((current) => current.filter((item) => item.id !== child.id))} accessibilityRole="button">
-                <Text style={styles.avatarRemove}>{t('form.removeChild')}</Text>
-              </Pressable>
-            </View>
-          ))}
+            );
+          })}
           <Pressable style={styles.menuCard} onPress={() => setSheet('facts')} accessibilityRole="button">
             <Text style={styles.menuCardText}>{t('form.factsCount', { count: facts.length })}</Text>
             <View style={styles.badge}>
@@ -605,6 +649,15 @@ export function ChatFormDialog({
           </View>
         </View>
       </Modal>
+      <AvatarCropper
+        uri={cropUri}
+        onCancel={() => setCropUri(null)}
+        onApply={(nextUri) => {
+          setPickedUri(nextUri);
+          setRemovedAvatar(false);
+          setCropUri(null);
+        }}
+      />
     </Modal>
   );
 }
@@ -727,6 +780,17 @@ function EntryList({
       ))}
     </View>
   );
+}
+
+function childSummary(child: ChildEntry, t: (key: 'form.children' | 'form.ageYear' | 'form.ageYears' | 'form.childFatherShort', vars?: Record<string, string | number>) => string) {
+  const name = child.name.trim() || t('form.children');
+  const years = ageFromBirthDate(child.birthDate);
+  const manualAge = Number(child.age.trim());
+  const age = years ?? (child.age.trim() && Number.isFinite(manualAge) ? manualAge : null);
+  const ageLabel = age == null ? '' : age === 1 ? ` (${t('form.ageYear')})` : ` (${t('form.ageYears', { age })})`;
+  const father = child.fatherName.trim();
+  const fatherLabel = father ? ` • ${t('form.childFatherShort', { father })}` : '';
+  return `${name}${ageLabel}${fatherLabel}`;
 }
 
 function AgeText({
@@ -923,6 +987,10 @@ function makeStyles(colors: Palette) {
   relationChipText: { color: colors.ink, fontSize: 13, fontWeight: '600' },
   relationChipTextOn: { color: colors.accent },
   childSummary: { color: colors.ink, fontSize: 13, lineHeight: 18 },
+  childToggle: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  childToggleText: { flex: 1, color: colors.ink, fontSize: 15, fontWeight: '700' },
+  childCollapse: { color: colors.accent, fontSize: 13, fontWeight: '700' },
+  childArrow: { color: colors.accent, fontSize: 14, fontWeight: '700' },
   childCard: {
     marginTop: spacing.sm,
     gap: spacing.sm,
