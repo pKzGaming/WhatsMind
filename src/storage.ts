@@ -4,10 +4,14 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 
 import { createId, previewText } from './format';
 import { tf } from './i18n';
+import { normalizeBirthDate } from './dates';
 import { normalizeChatAudio, normalizeChatOutput, type ChatAudioLanguage, type ChatOutputLanguage } from './languages';
 import {
   normalizeBackgrounds,
+  normalizeChildren,
   normalizeEntries,
+  messageImagePaths,
+  normalizeEvents,
   normalizeRelationship,
   relationshipSearchText,
   backgroundSearchText,
@@ -17,6 +21,7 @@ import {
   type ChatMessage,
   type ChatRecord,
   type ChatSummary,
+  type ChildEntry,
   type ProfileEntry,
   type RelationshipId,
   type TranscriptRecord,
@@ -201,9 +206,9 @@ function backupDir(chatId: string): Directory {
 function summaryFrom(record: ChatRecord): ChatSummary {
   const latest = [...record.messages]
     .reverse()
-    .find((message) => message.role !== 'note' && (message.text.trim() || message.imagePath));
+    .find((message) => message.role !== 'note' && (message.text.trim() || messageImagePaths(message).length));
   let preview = 'chat.emptyPreview';
-  if (latest?.imagePath && !latest.text.trim()) preview = 'chat.screenshot';
+  if (latest && messageImagePaths(latest).length && !latest.text.trim()) preview = 'chat.screenshot';
   else if (latest?.text.trim()) preview = previewText(latest.text);
   const haystack = [
     record.name,
@@ -211,7 +216,15 @@ function summaryFrom(record: ChatRecord): ChatSummary {
     relationshipSearchText(normalizeRelationship(record.relationship)),
     ...normalizeBackgrounds(record.backgrounds).map((id) => backgroundSearchText(id)),
     ...normalizeEntries(record.facts).map((entry) => entry.text),
-    ...normalizeEntries(record.events).map((entry) => entry.text),
+    ...normalizeEvents(record.events).map((entry) => `${entry.date ?? ''} ${entry.text}`),
+    record.birthDate ?? '',
+    ...normalizeChildren(record.children).flatMap((child) => [
+      child.name,
+      child.birthDate,
+      child.age,
+      child.fatherName,
+      child.fatherRelation,
+    ]),
     ...record.messages.flatMap((message) => [message.text, message.imageDescription ?? '']),
   ]
     .join('\n')
@@ -248,7 +261,9 @@ async function readChatFile(file: File): Promise<ChatRecord | null> {
       relationship: normalizeRelationship(parsed.relationship),
       backgrounds: normalizeBackgrounds(parsed.backgrounds),
       facts: normalizeEntries(parsed.facts),
-      events: normalizeEntries(parsed.events),
+      events: normalizeEvents(parsed.events),
+      birthDate: normalizeBirthDate(typeof parsed.birthDate === 'string' ? parsed.birthDate : ''),
+      children: normalizeChildren(parsed.children),
       avatarPath: typeof parsed.avatarPath === 'string' && parsed.avatarPath ? parsed.avatarPath : null,
       memoAudioLanguage: normalizeChatAudio(parsed.memoAudioLanguage),
       memoOutputLanguage: normalizeChatOutput(parsed.memoOutputLanguage),
@@ -294,7 +309,9 @@ export async function saveChat(
     relationship: normalizeRelationship(record.relationship),
     backgrounds: normalizeBackgrounds(record.backgrounds),
     facts: normalizeEntries(record.facts),
-    events: normalizeEntries(record.events),
+    events: normalizeEvents(record.events),
+    birthDate: normalizeBirthDate(record.birthDate ?? ''),
+    children: normalizeChildren(record.children),
     avatarPath: typeof record.avatarPath === 'string' && record.avatarPath ? record.avatarPath : null,
     memoAudioLanguage: normalizeChatAudio(record.memoAudioLanguage),
     memoOutputLanguage: normalizeChatOutput(record.memoOutputLanguage),
@@ -336,6 +353,8 @@ export async function createChat(
   avatar: AvatarChoice = { action: 'keep' },
   memoAudioLanguage: ChatAudioLanguage = 'global',
   memoOutputLanguage: ChatOutputLanguage = 'default',
+  birthDate = '',
+  children: ChildEntry[] = [],
 ): Promise<ChatRecord> {
   const now = Date.now();
   const avatarPath = await resolveAvatar(null, avatar);
@@ -346,7 +365,9 @@ export async function createChat(
     relationship: normalizeRelationship(relationship),
     backgrounds: normalizeBackgrounds(backgrounds),
     facts: normalizeEntries(facts),
-    events: normalizeEntries(events),
+    events: normalizeEvents(events),
+    birthDate: normalizeBirthDate(birthDate),
+    children: normalizeChildren(children),
     avatarPath,
     memoAudioLanguage: normalizeChatAudio(memoAudioLanguage),
     memoOutputLanguage: normalizeChatOutput(memoOutputLanguage),
@@ -361,9 +382,7 @@ export async function createChat(
 }
 
 function collectImagePaths(messages: ChatMessage[]): string[] {
-  return messages
-    .map((message) => message.imagePath)
-    .filter((path): path is string => Boolean(path));
+  return messages.flatMap((message) => messageImagePaths(message));
 }
 
 export async function deleteChat(id: string): Promise<void> {
@@ -401,7 +420,9 @@ export async function createBackup(record: ChatRecord): Promise<ChatBackup> {
     relationship: normalizeRelationship(record.relationship),
     backgrounds: normalizeBackgrounds(record.backgrounds),
     facts: normalizeEntries(record.facts),
-    events: normalizeEntries(record.events),
+    events: normalizeEvents(record.events),
+    birthDate: normalizeBirthDate(record.birthDate ?? ''),
+    children: normalizeChildren(record.children),
     messages: record.messages,
   };
   const dir = backupDir(record.id);

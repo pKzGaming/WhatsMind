@@ -3,7 +3,7 @@
     "name": "WhatsMind",
     "slug": "WhatsMind",
     "scheme": "whatsmind",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -36,7 +36,7 @@
     },
     "extra": {
       "githubRepo": "pKzGaming/WhatsMind",
-      "appVersion": "1.2.0",
+      "appVersion": "1.2.1",
       "eas": {
         "projectId": "7483e49e-e60e-4be2-9b26-d9946bdb24c0"
       }
@@ -88,7 +88,8 @@
       ],
       "expo-localization",
       "expo-font",
-      "expo-asset"
+      "expo-asset",
+      "react-native-zip-archive"
     ]
   }
 }

@@ -6,12 +6,13 @@ import * as Clipboard from 'expo-clipboard';
 import * as Speech from 'expo-speech';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { stripCheckBlock } from '../chatCheck';
 import { localizeStored, useI18n } from '../i18n';
 import { ChoiceDialog } from './ChoiceDialog';
 import { formatStamp } from '../format';
 import { imageUri } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
-import type { ChatMessage } from '../types';
+import { messageImagePaths, type ChatMessage } from '../types';
 
 type Props = {
   messages: ChatMessage[];
@@ -34,6 +35,8 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
     };
   }, []);
 
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
   function speak(message: ChatMessage) {
     if (!message.text.trim()) return;
     if (speakingId === message.id) {
@@ -43,7 +46,7 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
     }
     Speech.stop();
     setSpeakingId(message.id);
-    Speech.speak(localizeStored(message.text), {
+    Speech.speak(stripSuggestionMarkers(stripCheckBlock(localizeStored(message.text))), {
       language: locale === 'en' ? 'en-US' : 'de-DE',
       onDone: () => setSpeakingId((current) => (current === message.id ? null : current)),
       onStopped: () => setSpeakingId((current) => (current === message.id ? null : current)),
@@ -66,7 +69,7 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
           );
         }
         const mine = message.role === 'user';
-        const uri = imageUri(message.imagePath);
+        const imagePaths = messageImagePaths(message);
         return (
           <Pressable
             key={message.id}
@@ -89,22 +92,40 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
               </Pressable>
             ) : null}
             <Text style={[styles.time, mine && styles.timeMine]}>{formatStamp(message.createdAt)}</Text>
-            {message.imagePath ? (
-              uri ? (
+            {imagePaths.map((path) => {
+              const uri = imageUri(path);
+              return uri ? (
                 <ChatImage
+                  key={path}
                   uri={uri}
                   label={t('message.openImage')}
                   onPress={() => setPreviewUri(uri)}
                   onLongPress={() => setMenu(message)}
                 />
               ) : (
-                <Text style={styles.missing}>{t('message.imageMissing')}</Text>
-              )
-            ) : null}
+                <Text key={path} style={styles.missing}>{t('message.imageMissing')}</Text>
+              );
+            })}
             {message.text ? (
-              <Text style={[styles.text, mine && styles.mineText]} selectable>
-                {localizeStored(message.text)}
-              </Text>
+              message.role === 'assistant' ? (
+                <SuggestionText
+                  text={stripCheckBlock(localizeStored(message.text))}
+                  messageId={message.id}
+                  copiedKey={copiedKey}
+                  styles={styles}
+                  colors={colors}
+                  copyLabel={t('message.copySuggestion')}
+                  copiedLabel={t('message.copied')}
+                  onCopied={(key) => {
+                    setCopiedKey(key);
+                    setTimeout(() => setCopiedKey((current) => (current === key ? null : current)), 1600);
+                  }}
+                />
+              ) : (
+                <Text style={[styles.text, mine && styles.mineText]} selectable>
+                  {localizeStored(message.text)}
+                </Text>
+              )
             ) : null}
           </Pressable>
         );
@@ -118,7 +139,7 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
                 onPress={() => {
                   const text = menu.text;
                   setMenu(null);
-                  void Clipboard.setStringAsync(text);
+                  void Clipboard.setStringAsync(stripSuggestionMarkers(stripCheckBlock(text)));
                 }}
               >
                 <Ionicons name="copy-outline" size={20} color="#10B981" />
@@ -168,6 +189,92 @@ export function MessageList({ messages, onDelete, onRegenerate }: Props) {
           if (current && onDelete) onDelete(current);
         }}
       />
+    </View>
+  );
+}
+
+function suggestionPattern(): RegExp {
+  return /\[VORSCHLAG\]([\s\S]*?)\[\/VORSCHLAG\]/g;
+}
+
+function stripSuggestionMarkers(text: string): string {
+  return text.replace(suggestionPattern(), '$1').trim();
+}
+
+function splitSuggestions(text: string): { kind: 'text' | 'suggestion'; value: string }[] {
+  const parts: { kind: 'text' | 'suggestion'; value: string }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(suggestionPattern())) {
+    const index = match.index ?? 0;
+    if (index > last) parts.push({ kind: 'text', value: text.slice(last, index) });
+    const suggestion = match[1].trim();
+    if (suggestion) parts.push({ kind: 'suggestion', value: suggestion });
+    last = index + match[0].length;
+  }
+  if (last < text.length) parts.push({ kind: 'text', value: text.slice(last) });
+  return parts.length ? parts : [{ kind: 'text', value: text }];
+}
+
+function SuggestionText({
+  text,
+  messageId,
+  copiedKey,
+  styles,
+  colors,
+  copyLabel,
+  copiedLabel,
+  onCopied,
+}: {
+  text: string;
+  messageId: string;
+  copiedKey: string | null;
+  styles: ReturnType<typeof makeStyles>;
+  colors: Palette;
+  copyLabel: string;
+  copiedLabel: string;
+  onCopied: (key: string) => void;
+}) {
+  const parts = splitSuggestions(text);
+  if (!parts.some((part) => part.kind === 'suggestion')) {
+    return (
+      <Text style={styles.text} selectable>
+        {text}
+      </Text>
+    );
+  }
+  return (
+    <View style={styles.parts}>
+      {parts.map((part, index) => {
+        if (part.kind === 'text') {
+          const value = part.value.trim();
+          if (!value) return null;
+          return (
+            <Text key={`${messageId}-text-${index}`} style={styles.text} selectable>
+              {value}
+            </Text>
+          );
+        }
+        const key = `${messageId}-suggestion-${index}`;
+        const copied = copiedKey === key;
+        return (
+          <View key={key} style={styles.suggestion}>
+            <Text style={styles.suggestionText} selectable>
+              {part.value}
+            </Text>
+            <Pressable
+              style={styles.copyButton}
+              onPress={() => {
+                void Clipboard.setStringAsync(part.value).then(() => onCopied(key));
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={copied ? copiedLabel : copyLabel}
+            >
+              <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={16} color={colors.accent} />
+              <Text style={styles.copyLabel}>{copied ? copiedLabel : copyLabel}</Text>
+            </Pressable>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -297,6 +404,25 @@ function makeStyles(colors: Palette) {
     timeMine: { color: 'rgba(255,255,255,0.82)' },
     mineText: { color: colors.white },
     text: { color: colors.ink, fontSize: 16, lineHeight: 23 },
+    parts: { gap: 8 },
+    suggestion: {
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.accent,
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      gap: 8,
+    },
+    suggestionText: { color: colors.ink, fontSize: 16, lineHeight: 23 },
+    copyButton: {
+      alignSelf: 'flex-start',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 32,
+    },
+    copyLabel: { color: colors.accent, fontSize: 13, fontWeight: '700' },
     missing: { color: colors.muted, fontSize: 13 },
     speaker: { position: 'absolute', top: 8, right: 8, padding: 2 },
     backdrop: {

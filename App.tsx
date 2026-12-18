@@ -32,6 +32,7 @@ import type {
   AvatarChoice,
   BackgroundId,
   IncomingAudio,
+  ChildEntry,
   LocalAudio,
   ProfileEntry,
   RelationshipId,
@@ -41,7 +42,7 @@ import { findNewerRelease, type ReleaseInfo } from './src/updates';
 type ChatOverlay = 'none' | 'backups' | 'backup';
 type ShareTarget =
   | { kind: 'text'; text: string }
-  | { kind: 'image'; imageName: string }
+  | { kind: 'image'; imageNames: string[] }
   | { kind: 'audio'; files: LocalAudio[] }
   | { kind: 'export'; uri: string; name: string };
 
@@ -96,7 +97,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   const [chatId, setChatId] = useState<string | null>(null);
   const [threadToken, setThreadToken] = useState(0);
   const [draftText, setDraftText] = useState<string | undefined>();
-  const [draftImage, setDraftImage] = useState<string | null>(null);
+  const [draftImages, setDraftImages] = useState<string[] | null>(null);
   const [draftAudio, setDraftAudio] = useState<LocalAudio[] | null>(null);
   const [pendingShare, setPendingShare] = useState<LocalAudio[] | null>(null);
   const [importJob, setImportJob] = useState<ExportJob | null>(null);
@@ -129,8 +130,8 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
           setTab('chats');
           setChatId(null);
           setOverlay('none');
-        } catch {
-          setShareNotice(t('import.failed'));
+        } catch (caught) {
+          setShareNotice(caught instanceof Error ? caught.message : t('import.failed'));
         } finally {
           resetRef.current();
         }
@@ -182,8 +183,10 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
       return;
     }
 
-    const image = sharedFiles.find((file) => isSharedImage(file.mimeType || '', file.fileName?.trim() || ''));
-    if (!image?.path) {
+    const images = sharedFiles
+      .filter((file) => isSharedImage(file.mimeType || '', file.fileName?.trim() || ''))
+      .slice(0, 3);
+    if (!images.length) {
       setShareNotice(t('share.unsupported'));
       resetRef.current();
       return;
@@ -191,10 +194,17 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
 
     void (async () => {
       try {
-        const imageName = await storeCompressedImage(image.path);
+        const imageNames: string[] = [];
+        for (const image of images) {
+          if (!image.path) continue;
+          imageNames.push(await storeCompressedImage(image.path));
+        }
+        if (!imageNames.length) throw new Error(t('share.imageFailed'));
         const previous = targetRef.current;
-        if (previous?.kind === 'image') void deleteStoredImage(previous.imageName);
-        setTarget({ kind: 'image', imageName });
+        if (previous?.kind === 'image') {
+          for (const name of previous.imageNames) void deleteStoredImage(name);
+        }
+        setTarget({ kind: 'image', imageNames });
         setTab('chats');
         setShareNotice(null);
       } catch (caught) {
@@ -245,9 +255,9 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     return () => subscription.remove();
   }, [tab, overlay, chatId]);
 
-  function openThread(id: string, text?: string, imageName?: string | null, audio?: LocalAudio[] | null) {
+  function openThread(id: string, text?: string, imageNames?: string[] | null, audio?: LocalAudio[] | null) {
     setDraftText(text);
-    setDraftImage(imageName ?? null);
+    setDraftImages(imageNames ?? null);
     setDraftAudio(audio ?? null);
     setThreadToken(Date.now());
     setChatId(id);
@@ -266,11 +276,11 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
       return;
     }
     const text = target.kind === 'text' ? target.text : undefined;
-    const imageName = target.kind === 'image' ? target.imageName : null;
+    const imageNames = target.kind === 'image' ? target.imageNames : null;
     const audio = target.kind === 'audio' ? target.files : null;
     setTarget(null);
     setCreating(false);
-    openThread(id, text, imageName, audio);
+    openThread(id, text, imageNames, audio);
   }
 
   function transcribeShared() {
@@ -296,7 +306,9 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
   }
 
   async function cancelTarget() {
-    if (target?.kind === 'image') await deleteStoredImage(target.imageName);
+    if (target?.kind === 'image') {
+      for (const name of target.imageNames) await deleteStoredImage(name);
+    }
     if (target?.kind === 'audio') await discardCachedAudio(target.files);
     if (target?.kind === 'export') await discardExportFiles([target.uri]);
     setTarget(null);
@@ -313,6 +325,8 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
     avatar: AvatarChoice,
     memoAudioLanguage: ChatAudioLanguage,
     memoOutputLanguage: ChatOutputLanguage,
+    birthDate: string,
+    children: ChildEntry[],
   ) {
     try {
       const record = await createChat(
@@ -325,6 +339,8 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
         avatar,
         memoAudioLanguage,
         memoOutputLanguage,
+        birthDate,
+        children,
       );
       deliverTarget(record.id);
     } catch {
@@ -371,7 +387,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
                 key={`${chatId}-${threadToken}`}
                 chatId={chatId}
                 draftText={draftText}
-                draftImage={draftImage}
+                draftImages={draftImages}
                 draftAudio={draftAudio}
                 importSource={importJob}
                 onBack={() => {
@@ -439,7 +455,7 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
         title={t('form.newTitle')}
         confirmLabel={t('form.create')}
         onCancel={() => setCreating(false)}
-        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput) =>
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput, birthDate, children) =>
           void createAndDeliver(
             name,
             context,
@@ -450,6 +466,8 @@ function Navigator({ hasShareIntent, shareIntent, shareError, resetShareIntent }
             avatar,
             memoAudio,
             memoOutput,
+            birthDate,
+            children,
           )
         }
       />

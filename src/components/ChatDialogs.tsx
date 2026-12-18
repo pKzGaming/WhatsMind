@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 
+import { ageFromBirthDate, normalizeBirthDate, parseDayMonthYear, toIsoDate } from '../dates';
 import { createId } from '../format';
 import { localizeStored, useI18n } from '../i18n';
 import {
@@ -27,21 +28,27 @@ import { LanguageField } from './LanguageField';
 import { spacing, useColors, type Palette } from '../theme';
 import {
   BACKGROUNDS,
+  FATHER_RELATIONS,
   RELATIONSHIPS,
   backgroundSelectionLabel,
   entryKey,
   normalizeBackgrounds,
+  normalizeChildren,
   normalizeEntries,
+  normalizeEvents,
   relationshipLabel,
   type AvatarChoice,
   type BackgroundId,
   type ChatSummary,
+  type ChildEntry,
+  type FatherRelationId,
   type ProfileEntry,
   type RelationshipId,
 } from '../types';
 
 const EMPTY_BACKGROUNDS: BackgroundId[] = [];
 const EMPTY_ENTRIES: ProfileEntry[] = [];
+const EMPTY_CHILDREN: ChildEntry[] = [];
 
 type FormProps = {
   visible: boolean;
@@ -52,6 +59,8 @@ type FormProps = {
   initialBackgrounds?: BackgroundId[];
   initialFacts?: ProfileEntry[];
   initialEvents?: ProfileEntry[];
+  initialBirthDate?: string;
+  initialChildren?: ChildEntry[];
   initialAvatar?: string | null;
   initialMemoAudio?: ChatAudioLanguage;
   initialMemoOutput?: ChatOutputLanguage;
@@ -68,6 +77,8 @@ type FormProps = {
     avatar: AvatarChoice,
     memoAudioLanguage: ChatAudioLanguage,
     memoOutputLanguage: ChatOutputLanguage,
+    birthDate: string,
+    children: ChildEntry[],
   ) => void;
 };
 
@@ -80,6 +91,8 @@ export function ChatFormDialog({
   initialBackgrounds = EMPTY_BACKGROUNDS,
   initialFacts = EMPTY_ENTRIES,
   initialEvents = EMPTY_ENTRIES,
+  initialBirthDate = '',
+  initialChildren = EMPTY_CHILDREN,
   initialAvatar = null,
   initialMemoAudio = 'global',
   initialMemoOutput = 'default',
@@ -99,6 +112,10 @@ export function ChatFormDialog({
   const [factDraft, setFactDraft] = useState('');
   const [events, setEvents] = useState<ProfileEntry[]>(initialEvents);
   const [eventDraft, setEventDraft] = useState('');
+  const [eventDate, setEventDate] = useState('');
+  const [birthDate, setBirthDate] = useState(initialBirthDate);
+  const [children, setChildren] = useState<ChildEntry[]>(initialChildren);
+  const [sheet, setSheet] = useState<'facts' | 'events' | null>(null);
   const [memoAudio, setMemoAudio] = useState<ChatAudioLanguage>(initialMemoAudio);
   const [memoOutput, setMemoOutput] = useState<ChatOutputLanguage>(initialMemoOutput);
   const [openMenu, setOpenMenu] = useState<'relationship' | 'backgrounds' | 'memoAudio' | 'memoOutput' | null>(null);
@@ -114,8 +131,12 @@ export function ChatFormDialog({
     setBackgrounds(normalizeBackgrounds(initialBackgrounds));
     setFacts(normalizeEntries(initialFacts));
     setFactDraft('');
-    setEvents(normalizeEntries(initialEvents));
+    setEvents(normalizeEvents(initialEvents));
     setEventDraft('');
+    setEventDate('');
+    setBirthDate(initialBirthDate);
+    setChildren(normalizeChildren(initialChildren));
+    setSheet(null);
     setMemoAudio(normalizeChatAudio(initialMemoAudio));
     setMemoOutput(normalizeChatOutput(initialMemoOutput));
     setOpenMenu(null);
@@ -130,6 +151,8 @@ export function ChatFormDialog({
     initialBackgrounds,
     initialFacts,
     initialEvents,
+    initialBirthDate,
+    initialChildren,
     initialAvatar,
     initialMemoAudio,
     initialMemoOutput,
@@ -141,9 +164,8 @@ export function ChatFormDialog({
     try {
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.85,
+        allowsEditing: false,
+        quality: 0.9,
       });
       if (picked.canceled || !picked.assets[0]) return;
       setPickedUri(picked.assets[0].uri);
@@ -163,8 +185,16 @@ export function ChatFormDialog({
       : removedAvatar
         ? { action: 'remove' }
         : { action: 'keep' };
+    if (birthDate.trim() && !parseDayMonthYear(birthDate)) {
+      setError(t('form.birthInvalid'));
+      return;
+    }
+    if (children.some((child) => child.birthDate.trim() && !parseDayMonthYear(child.birthDate))) {
+      setError(t('form.birthInvalid'));
+      return;
+    }
     const nextFacts = appendEntry(facts, factDraft);
-    const nextEvents = appendEntry(events, eventDraft);
+    const nextEvents = appendEvent(events, eventDraft, eventDate);
     if (!nextFacts || !nextEvents) return;
     onSubmit(
       name.trim(),
@@ -176,6 +206,8 @@ export function ChatFormDialog({
       avatar,
       memoAudio,
       memoOutput,
+      normalizeBirthDate(birthDate),
+      normalizeChildren(children),
     );
   }
 
@@ -205,16 +237,47 @@ export function ChatFormDialog({
     setError(null);
   }
 
+  function appendEvent(entries: ProfileEntry[], draft: string, dateValue: string): ProfileEntry[] | null {
+    const text = draft.replace(/\s+/g, ' ').trim();
+    if (!text && !dateValue.trim()) return entries;
+    const parsed = parseDayMonthYear(dateValue);
+    if (!parsed) {
+      setError(t('form.eventDateInvalid'));
+      return null;
+    }
+    if (!text) {
+      setError(t('form.eventDateInvalid'));
+      return null;
+    }
+    if (text.length > 280) {
+      setError(t('form.entryTooLong'));
+      return null;
+    }
+    const isoDate = toIsoDate(parsed);
+    const date = normalizeBirthDate(dateValue);
+    if (entries.some((entry) => entryKey(`${entry.isoDate ?? ''}|${entry.text}`) === entryKey(`${isoDate}|${text}`))) {
+      setError(t('form.entryDuplicate'));
+      return null;
+    }
+    return normalizeEvents([...entries, { id: createId(), text, date, isoDate }]);
+  }
+
   function addEvent() {
-    if (!eventDraft.trim()) {
+    if (!eventDraft.trim() && !eventDate.trim()) {
       setEventDraft('');
+      setEventDate('');
       return;
     }
-    const next = appendEntry(events, eventDraft);
+    const next = appendEvent(events, eventDraft, eventDate);
     if (!next || next === events) return;
     setEvents(next);
     setEventDraft('');
+    setEventDate('');
     setError(null);
+  }
+
+  function updateChild(id: string, patch: Partial<ChildEntry>) {
+    setChildren((current) => current.map((child) => (child.id === id ? { ...child, ...patch } : child)));
   }
 
   function toggleMenu(menu: 'relationship' | 'backgrounds' | 'memoAudio' | 'memoOutput') {
@@ -248,7 +311,7 @@ export function ChatFormDialog({
           <Text style={styles.label}>{t('form.avatar')}</Text>
           <View style={styles.avatarRow}>
             {avatarPreview ? (
-              <Image source={{ uri: avatarPreview }} style={styles.avatar} />
+              <Image source={{ uri: avatarPreview }} resizeMode="cover" style={styles.avatar} />
             ) : (
               <View style={styles.avatarEmpty}>
                 <Text style={styles.avatarLetter}>{(name.trim().charAt(0) || '?').toUpperCase()}</Text>
@@ -348,43 +411,115 @@ export function ChatFormDialog({
               );
             })}
           </Dropdown>
-          <Text style={styles.label}>{t('form.facts')}</Text>
-          <EntryComposer
-            styles={styles}
-            colors={colors}
-            value={factDraft}
-            placeholder={t('form.factPlaceholder')}
-            addLabel={t('form.addFact')}
-            onChange={setFactDraft}
-            onAdd={addFact}
-          />
-          <EntryList
-            styles={styles}
-            colors={colors}
-            entries={facts}
-            emptyLabel={t('form.noFacts')}
-            removeLabel={t('form.removeFact')}
-            onRemove={(id) => setFacts((current) => current.filter((entry) => entry.id !== id))}
-          />
-          <Text style={styles.label}>{t('form.events')}</Text>
-          <EntryComposer
-            styles={styles}
-            colors={colors}
-            value={eventDraft}
-            placeholder={t('form.eventPlaceholder')}
-            addLabel={t('form.addEvent')}
-            onChange={setEventDraft}
-            onAdd={addEvent}
-          />
-          <EntryList
-            styles={styles}
-            colors={colors}
-            entries={events}
-            calendar
-            emptyLabel={t('form.noEvents')}
-            removeLabel={t('form.removeEvent')}
-            onRemove={(id) => setEvents((current) => current.filter((entry) => entry.id !== id))}
-          />
+          <Text style={styles.label}>{t('form.birthDate')}</Text>
+          <View style={styles.birthRow}>
+            <TextInput
+              value={birthDate}
+              onChangeText={setBirthDate}
+              placeholder="TT.MM.JJJJ"
+              placeholderTextColor={colors.muted}
+              style={[styles.input, styles.birthInput]}
+              keyboardType="numbers-and-punctuation"
+            />
+            <AgeText birthDate={birthDate} styles={styles} />
+          </View>
+          <View style={styles.childHead}>
+            <Text style={styles.label}>{t('form.children')}</Text>
+            <Pressable
+              style={styles.childPlus}
+              onPress={() =>
+                setChildren((current) => [
+                  ...current,
+                  { id: createId(), name: '', birthDate: '', age: '', fatherName: '', fatherRelation: 'ex' },
+                ])
+              }
+              accessibilityRole="button"
+              accessibilityLabel={t('form.addChild')}
+            >
+              <Text style={styles.plusText}>+</Text>
+            </Pressable>
+          </View>
+          {children.map((child) => (
+            <View key={child.id} style={styles.childCard}>
+              <TextInput
+                value={child.name}
+                onChangeText={(value) => updateChild(child.id, { name: value })}
+                placeholder={t('form.childName')}
+                placeholderTextColor={colors.muted}
+                style={styles.input}
+              />
+              <View style={styles.birthRow}>
+                <TextInput
+                  value={child.birthDate}
+                  onChangeText={(value) => updateChild(child.id, { birthDate: value, age: value.trim() ? '' : child.age })}
+                  placeholder={t('form.childBirth')}
+                  placeholderTextColor={colors.muted}
+                  style={[styles.input, styles.birthInput]}
+                  keyboardType="numbers-and-punctuation"
+                />
+                <AgeText birthDate={child.birthDate} styles={styles} />
+              </View>
+              {ageFromBirthDate(child.birthDate) == null ? (
+                <TextInput
+                  value={child.age}
+                  onChangeText={(value) => updateChild(child.id, { age: value })}
+                  placeholder={t('form.childAge')}
+                  placeholderTextColor={colors.muted}
+                  style={styles.input}
+                />
+              ) : null}
+              <TextInput
+                value={child.fatherName}
+                onChangeText={(value) => updateChild(child.id, { fatherName: value })}
+                placeholder={t('form.fatherPlaceholder')}
+                placeholderTextColor={colors.muted}
+                style={styles.input}
+                accessibilityLabel={t('form.fatherName')}
+              />
+              <Text style={styles.relationLabel}>{t('form.fatherRelation')}</Text>
+              <View style={styles.relationRow}>
+                {FATHER_RELATIONS.map((item) => {
+                  const selected = (child.fatherRelation ?? 'ex') === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      style={[styles.relationChip, selected && styles.relationChipOn]}
+                      onPress={() => updateChild(child.id, { fatherRelation: item.id as FatherRelationId })}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <Text style={[styles.relationChipText, selected && styles.relationChipTextOn]}>{t(`father.${item.id}`)}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text style={styles.childSummary}>
+                {t('form.childFatherLine', {
+                  child: child.name.trim() || t('form.children'),
+                  father: child.fatherName.trim() || ((child.fatherRelation ?? 'ex') === 'user' ? t('father.user') : t('form.fatherName')),
+                  relation:
+                    (child.fatherRelation ?? 'ex') === 'ex'
+                      ? t('father.exNote')
+                      : t(`father.${child.fatherRelation ?? 'ex'}`),
+                })}
+              </Text>
+              <Pressable onPress={() => setChildren((current) => current.filter((item) => item.id !== child.id))} accessibilityRole="button">
+                <Text style={styles.avatarRemove}>{t('form.removeChild')}</Text>
+              </Pressable>
+            </View>
+          ))}
+          <Pressable style={styles.menuCard} onPress={() => setSheet('facts')} accessibilityRole="button">
+            <Text style={styles.menuCardText}>{t('form.factsCount', { count: facts.length })}</Text>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{facts.length}</Text>
+            </View>
+          </Pressable>
+          <Pressable style={styles.menuCard} onPress={() => setSheet('events')} accessibilityRole="button">
+            <Text style={styles.menuCardText}>{t('form.eventsCount', { count: events.length })}</Text>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{events.length}</Text>
+            </View>
+          </Pressable>
           <Text style={styles.label}>{t('form.notes')}</Text>
           <TextInput
             value={context}
@@ -407,6 +542,69 @@ export function ChatFormDialog({
           </ScrollView>
         </View>
       </View>
+      <Modal visible={sheet != null} transparent animationType="fade" onRequestClose={() => setSheet(null)} statusBarTranslucent>
+        <View style={styles.backdrop}>
+          <View style={styles.card}>
+            <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
+              <Text style={styles.title}>{sheet === 'events' ? t('form.events') : t('form.facts')}</Text>
+              {sheet === 'events' ? (
+                <>
+                  <TextInput
+                    value={eventDate}
+                    onChangeText={setEventDate}
+                    placeholder={t('form.eventDate')}
+                    placeholderTextColor={colors.muted}
+                    style={[styles.input, styles.sheetField]}
+                    keyboardType="numbers-and-punctuation"
+                  />
+                  <EntryComposer
+                    styles={styles}
+                    colors={colors}
+                    value={eventDraft}
+                    placeholder={t('form.eventPlaceholder')}
+                    addLabel={t('form.addEvent')}
+                    onChange={setEventDraft}
+                    onAdd={addEvent}
+                  />
+                  <EntryList
+                    styles={styles}
+                    colors={colors}
+                    entries={events}
+                    calendar
+                    emptyLabel={t('form.noEvents')}
+                    removeLabel={t('form.removeEvent')}
+                    onRemove={(id) => setEvents((current) => current.filter((entry) => entry.id !== id))}
+                  />
+                </>
+              ) : (
+                <>
+                  <EntryComposer
+                    styles={styles}
+                    colors={colors}
+                    value={factDraft}
+                    placeholder={t('form.factPlaceholder')}
+                    addLabel={t('form.addFact')}
+                    onChange={setFactDraft}
+                    onAdd={addFact}
+                  />
+                  <EntryList
+                    styles={styles}
+                    colors={colors}
+                    entries={facts}
+                    emptyLabel={t('form.noFacts')}
+                    removeLabel={t('form.removeFact')}
+                    onRemove={(id) => setFacts((current) => current.filter((entry) => entry.id !== id))}
+                  />
+                </>
+              )}
+              {error ? <Text style={styles.error}>{error}</Text> : null}
+              <Pressable style={styles.confirmWide} onPress={() => setSheet(null)} accessibilityRole="button">
+                <Text style={styles.confirmText}>{t('form.done')}</Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </Modal>
   );
 }
@@ -516,7 +714,7 @@ function EntryList({
           ) : (
             <View style={styles.bullet} />
           )}
-          <Text style={styles.entryText}>{entry.text}</Text>
+          <Text style={styles.entryText}>{entry.date ? `${entry.date} · ${entry.text}` : entry.text}</Text>
           <Pressable
             onPress={() => onRemove(entry.id)}
             accessibilityRole="button"
@@ -529,6 +727,19 @@ function EntryList({
       ))}
     </View>
   );
+}
+
+function AgeText({
+  birthDate,
+  styles,
+}: {
+  birthDate: string;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { t } = useI18n();
+  const age = ageFromBirthDate(birthDate);
+  if (age == null) return null;
+  return <Text style={styles.ageText}>{age === 1 ? t('form.ageYear') : t('form.ageYears', { age })}</Text>;
 }
 
 function Dropdown({
@@ -686,6 +897,73 @@ function makeStyles(colors: Palette) {
   bullet: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
   entryText: { flex: 1, color: colors.ink, fontSize: 15, lineHeight: 20 },
   entryEmpty: { marginTop: spacing.xs, color: colors.muted, fontSize: 14 },
+  birthRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  birthInput: { flex: 1 },
+  ageText: { color: colors.accent, fontWeight: '700', fontSize: 15, minWidth: 72 },
+  childHead: { marginTop: spacing.sm, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  childPlus: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  relationLabel: { color: colors.ink, fontSize: 13, fontWeight: '700' },
+  relationRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  relationChip: {
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    backgroundColor: colors.card,
+  },
+  relationChipOn: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
+  relationChipText: { color: colors.ink, fontSize: 13, fontWeight: '600' },
+  relationChipTextOn: { color: colors.accent },
+  childSummary: { color: colors.ink, fontSize: 13, lineHeight: 18 },
+  childCard: {
+    marginTop: spacing.sm,
+    gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 14,
+    padding: spacing.sm,
+    backgroundColor: colors.background,
+  },
+  menuCard: {
+    marginTop: spacing.md,
+    minHeight: 52,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 14,
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  menuCardText: { flex: 1, color: colors.ink, fontSize: 16, fontWeight: '700' },
+  badge: {
+    minWidth: 28,
+    height: 28,
+    borderRadius: 14,
+    paddingHorizontal: 8,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { color: colors.white, fontWeight: '700', fontSize: 13 },
+  sheetField: { marginTop: spacing.md },
+  confirmWide: {
+    marginTop: spacing.lg,
+    minHeight: 48,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accent,
+  },
   error: { marginTop: spacing.sm, color: colors.danger },
   actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
   cancel: {

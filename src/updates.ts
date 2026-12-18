@@ -23,12 +23,12 @@ type GithubRelease = {
 
 export function installedVersion(): string {
   const extra = Constants.expoConfig?.extra as { appVersion?: string } | undefined;
-  return extra?.appVersion?.trim() || Constants.expoConfig?.version || '1.2.0';
+  return extra?.appVersion?.trim() || Constants.expoConfig?.version || '1.2.1';
 }
 
 export function formatVersion(version: string): string {
   const clean = version.trim().replace(/^v/i, '');
-  return clean ? `v${clean}` : 'v1.2.0';
+  return clean ? `v${clean}` : 'v1.2.1';
 }
 
 export type ChangelogEntry = {
@@ -37,6 +37,10 @@ export type ChangelogEntry = {
 };
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.2.1',
+    notes: ['notes.121.1', 'notes.121.2', 'notes.121.3'],
+  },
   {
     version: '1.2.0',
     notes: ['notes.120.1', 'notes.120.2', 'notes.120.3', 'notes.120.4'],

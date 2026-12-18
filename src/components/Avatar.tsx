@@ -19,6 +19,7 @@ export function Avatar({ name, imagePath, size }: Props) {
     return (
       <Image
         source={{ uri }}
+        resizeMode="cover"
         style={{ width: size, height: size, borderRadius: radius, backgroundColor: colors.line }}
       />
     );

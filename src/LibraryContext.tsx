@@ -24,6 +24,7 @@ import type {
   BackgroundId,
   ChatRecord,
   ChatSummary,
+  ChildEntry,
   ProfileEntry,
   RelationshipId,
   TranscriptRecord,
@@ -44,6 +45,8 @@ type LibraryValue = {
     avatar: AvatarChoice,
     memoAudioLanguage?: ChatAudioLanguage,
     memoOutputLanguage?: ChatOutputLanguage,
+    birthDate?: string,
+    children?: ChildEntry[],
   ) => Promise<ChatRecord>;
   saveChat: (record: ChatRecord) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
@@ -95,6 +98,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     avatar: AvatarChoice,
     memoAudioLanguage?: ChatAudioLanguage,
     memoOutputLanguage?: ChatOutputLanguage,
+    birthDate?: string,
+    children?: ChildEntry[],
   ) => {
     const record = await createChat(
       name,
@@ -106,6 +111,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       avatar,
       memoAudioLanguage,
       memoOutputLanguage,
+      birthDate,
+      children,
     );
     setChats(await loadChatIndex());
     return record;

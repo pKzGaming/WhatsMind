@@ -16,12 +16,14 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { exportBackup, importBackup } from '../backupBundle';
+import { ageFromBirthDate, normalizeBirthDate, parseDayMonthYear } from '../dates';
+import { loadSettings } from '../settingsStore';
 import { ChoiceDialog } from '../components/ChoiceDialog';
 import { StyleAnalysisDialog } from '../components/StyleAnalysisDialog';
 import { UpdateDialog } from '../components/UpdateDialog';
 import { useI18n, type MessageKey } from '../i18n';
 import { useLibrary } from '../LibraryContext';
-import { loadAppLock, saveAppLock, type ThemeMode } from '../preferences';
+import { loadAppLock, loadLastBackupDate, saveAppLock, saveLastBackupDate, type ThemeMode } from '../preferences';
 import { useSettings } from '../SettingsContext';
 import { spacing, useColors, useTheme, type Palette } from '../theme';
 import type { ProviderId } from '../types';
@@ -55,6 +57,9 @@ export function SettingsScreen() {
   const [openaiApiKey, setOpenaiApiKey] = useState(settings.openaiApiKey);
   const [provider, setProvider] = useState<ProviderId>(settings.provider);
   const [writingStyle, setWritingStyle] = useState(settings.writingStyle);
+  const [profileName, setProfileName] = useState(settings.profileName);
+  const [whatsappName, setWhatsappName] = useState(settings.whatsappName);
+  const [profileBirthDate, setProfileBirthDate] = useState(settings.profileBirthDate);
   const [analyzingStyle, setAnalyzingStyle] = useState(false);
   const [showGroq, setShowGroq] = useState(false);
   const [showOpenai, setShowOpenai] = useState(false);
@@ -66,21 +71,31 @@ export function SettingsScreen() {
   const [extraMessage, setExtraMessage] = useState<string | null>(null);
   const [release, setRelease] = useState<ReleaseInfo | null>(null);
   const [importUri, setImportUri] = useState<string | null>(null);
+  const [lastBackup, setLastBackup] = useState('');
 
   useEffect(() => {
     void loadAppLock().then(setAppLock);
+    void loadLastBackupDate().then(setLastBackup);
   }, []);
 
   async function onSave() {
     setSaving(true);
     setSaved(false);
     setError(null);
+    if (profileBirthDate.trim() && !parseDayMonthYear(profileBirthDate)) {
+      setError(t('settings.birthInvalid'));
+      setSaving(false);
+      return;
+    }
     try {
       await saveSettings({
         groqApiKey,
         openaiApiKey,
         provider,
         writingStyle,
+        profileName,
+        whatsappName,
+        profileBirthDate,
         audioLanguage: settings.audioLanguage,
         outputLanguage: settings.outputLanguage,
       });
@@ -102,6 +117,12 @@ export function SettingsScreen() {
         openaiApiKey,
         provider,
         writingStyle: description,
+        profileName,
+        whatsappName,
+        profileBirthDate:
+          profileBirthDate.trim() && !parseDayMonthYear(profileBirthDate)
+            ? settings.profileBirthDate
+            : profileBirthDate,
         audioLanguage: settings.audioLanguage,
         outputLanguage: settings.outputLanguage,
       });
@@ -136,6 +157,7 @@ export function SettingsScreen() {
     setExtraBusy(true);
     setExtraMessage(null);
     try {
+      setLastBackup(await saveLastBackupDate());
       await exportBackup();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : '';
@@ -165,6 +187,11 @@ export function SettingsScreen() {
     setExtraMessage(null);
     try {
       await importBackup(uri);
+      const loaded = await loadSettings();
+      await saveSettings(loaded);
+      setProfileName(loaded.profileName);
+      setWhatsappName(loaded.whatsappName);
+      setProfileBirthDate(loaded.profileBirthDate);
       await reload();
       setExtraMessage(t('settings.imported'));
     } catch (caught) {
@@ -269,6 +296,104 @@ export function SettingsScreen() {
           </Pressable>
 
           <Text style={styles.section}>{t('settings.style')}</Text>
+          <Text style={styles.fieldLabel}>{t('settings.profileName')}</Text>
+          <TextInput
+            value={profileName}
+            onChangeText={(value) => {
+              setProfileName(value);
+              setSaved(false);
+            }}
+            placeholder={t('settings.profileName')}
+            placeholderTextColor={colors.muted}
+            style={styles.profileInput}
+            autoCorrect={false}
+            onBlur={() => {
+              if (profileName.trim() === settings.profileName && whatsappName.trim() === settings.whatsappName) return;
+              void saveSettings({
+                ...settings,
+                groqApiKey,
+                openaiApiKey,
+                provider,
+                writingStyle,
+                profileName,
+                whatsappName,
+                profileBirthDate:
+                  profileBirthDate.trim() && !parseDayMonthYear(profileBirthDate)
+                    ? settings.profileBirthDate
+                    : profileBirthDate,
+              }).catch(() => setError(t('settings.saveFailed')));
+            }}
+          />
+          <Text style={styles.fieldLabel}>{t('settings.whatsappName')}</Text>
+          <TextInput
+            value={whatsappName}
+            onChangeText={(value) => {
+              setWhatsappName(value);
+              setSaved(false);
+            }}
+            placeholder="pKz."
+            placeholderTextColor={colors.muted}
+            style={styles.profileInput}
+            autoCorrect={false}
+            onBlur={() => {
+              if (profileName.trim() === settings.profileName && whatsappName.trim() === settings.whatsappName) return;
+              void saveSettings({
+                ...settings,
+                groqApiKey,
+                openaiApiKey,
+                provider,
+                writingStyle,
+                profileName,
+                whatsappName,
+                profileBirthDate:
+                  profileBirthDate.trim() && !parseDayMonthYear(profileBirthDate)
+                    ? settings.profileBirthDate
+                    : profileBirthDate,
+              }).catch(() => setError(t('settings.saveFailed')));
+            }}
+          />
+          <Text style={styles.fieldLabel}>{t('settings.birthDate')}</Text>
+          <View style={styles.birthRow}>
+            <TextInput
+              value={profileBirthDate}
+              onChangeText={(value) => {
+                setProfileBirthDate(value);
+                setSaved(false);
+              }}
+              placeholder="TT.MM.JJJJ"
+              placeholderTextColor={colors.muted}
+              style={[styles.profileInput, styles.birthInput]}
+              keyboardType="numbers-and-punctuation"
+              onBlur={() => {
+                if (profileBirthDate.trim() && !parseDayMonthYear(profileBirthDate)) {
+                  setError(t('settings.birthInvalid'));
+                  return;
+                }
+                const nextBirth = normalizeBirthDate(profileBirthDate);
+                if (nextBirth === settings.profileBirthDate) return;
+                void saveSettings({
+                  ...settings,
+                  groqApiKey,
+                  openaiApiKey,
+                  provider,
+                  writingStyle,
+                  profileName,
+                  whatsappName,
+                  profileBirthDate: nextBirth,
+                })
+                  .then(() => setProfileBirthDate(nextBirth))
+                  .catch(() => setError(t('settings.saveFailed')));
+              }}
+            />
+            {ageFromBirthDate(profileBirthDate) != null ? (
+              <Text style={styles.ageText}>
+                {ageFromBirthDate(profileBirthDate) === 1
+                  ? t('form.ageYear')
+                  : t('form.ageYears', { age: ageFromBirthDate(profileBirthDate) ?? 0 })}
+              </Text>
+            ) : null}
+          </View>
+          <Text style={styles.lead}>{t('settings.whatsappHint')}</Text>
           <Text style={styles.lead}>{t('settings.styleLead')}</Text>
           <TextInput
             value={writingStyle}
@@ -338,6 +463,9 @@ export function SettingsScreen() {
           </View>
 
           <Text style={styles.section}>{t('settings.data')}</Text>
+          <Text style={styles.lastBackup}>
+            {lastBackup ? t('settings.lastBackup', { date: lastBackup }) : t('settings.noBackup')}
+          </Text>
           <Pressable style={styles.secondary} onPress={() => void runExport()} disabled={extraBusy} accessibilityRole="button">
             <Text style={styles.secondaryText}>{t('settings.export')}</Text>
           </Pressable>
@@ -452,6 +580,12 @@ function makeStyles(colors: Palette) {
     color: colors.muted,
     fontSize: 16,
     lineHeight: 23,
+  },
+  lastBackup: {
+    marginBottom: spacing.sm,
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 18,
   },
   section: {
     marginTop: spacing.lg,
@@ -575,6 +709,38 @@ function makeStyles(colors: Palette) {
     marginBottom: spacing.sm,
   },
   secondaryText: { color: colors.ink, fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  fieldLabel: {
+    marginTop: spacing.md,
+    marginBottom: spacing.xs,
+    color: colors.ink,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  birthRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  birthInput: {
+    flex: 1,
+  },
+  ageText: {
+    color: colors.accent,
+    fontWeight: '700',
+    fontSize: 15,
+    minWidth: 72,
+  },
+  profileInput: {
+    minHeight: 48,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.card,
+    color: colors.ink,
+    fontSize: 16,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
   styleInput: {
     minHeight: 140,
     borderRadius: 16,

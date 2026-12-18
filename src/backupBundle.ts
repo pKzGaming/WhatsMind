@@ -2,8 +2,15 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import { tf } from './i18n';
+import { loadSettings, saveSettings } from './settingsStore';
 import { loadTranscripts, saveTranscriptSnapshot } from './storage';
-import type { ChatBackup, ChatRecord, TranscriptRecord } from './types';
+import { messageImagePaths, type ChatBackup, type ChatRecord, type TranscriptRecord } from './types';
+
+type BackupProfile = {
+  profileName: string;
+  whatsappName: string;
+  profileBirthDate?: string;
+};
 
 type BackupBundle = {
   app: 'WhatsMind';
@@ -13,6 +20,7 @@ type BackupBundle = {
   chats: ChatRecord[];
   backups: ChatBackup[];
   images: Record<string, string>;
+  profile?: BackupProfile;
 };
 
 function rootDir(): Directory {
@@ -53,12 +61,12 @@ function collectImageNames(chats: ChatRecord[], backups: ChatBackup[]): string[]
   for (const chat of chats) {
     if (chat.avatarPath) names.add(chat.avatarPath);
     for (const message of chat.messages ?? []) {
-      if (message?.imagePath) names.add(message.imagePath);
+      for (const path of messageImagePaths(message ?? {})) names.add(path);
     }
   }
   for (const backup of backups) {
     for (const message of backup.messages ?? []) {
-      if (message.imagePath) names.add(message.imagePath);
+      for (const path of messageImagePaths(message)) names.add(path);
     }
   }
   return [...names];
@@ -73,6 +81,7 @@ export async function exportBackup(): Promise<void> {
     if (file.exists) images[name] = await file.base64();
   }
 
+  const settings = await loadSettings();
   const bundle: BackupBundle = {
     app: 'WhatsMind',
     format: 1,
@@ -81,6 +90,11 @@ export async function exportBackup(): Promise<void> {
     chats,
     backups,
     images,
+    profile: {
+      profileName: settings.profileName,
+      whatsappName: settings.whatsappName,
+      profileBirthDate: settings.profileBirthDate,
+    },
   };
 
   const cache = new Directory(Paths.cache, 'whatsmind');
@@ -119,6 +133,17 @@ function assertBundle(value: unknown): BackupBundle {
     chats: bundle.chats,
     backups: bundle.backups,
     images: bundle.images && typeof bundle.images === 'object' ? bundle.images : {},
+    profile: normalizeProfile(bundle.profile),
+  };
+}
+
+function normalizeProfile(value: unknown): BackupProfile | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const profile = value as Partial<BackupProfile>;
+  return {
+    profileName: typeof profile.profileName === 'string' ? profile.profileName : '',
+    whatsappName: typeof profile.whatsappName === 'string' ? profile.whatsappName : '',
+    profileBirthDate: typeof profile.profileBirthDate === 'string' ? profile.profileBirthDate : undefined,
   };
 }
 
@@ -165,4 +190,16 @@ export async function importBackup(uri: string): Promise<void> {
   }
 
   await saveTranscriptSnapshot(bundle.transcripts);
+  if (bundle.profile) {
+    const settings = await loadSettings();
+    await saveSettings({
+      ...settings,
+      profileName: bundle.profile.profileName,
+      whatsappName: bundle.profile.whatsappName,
+      profileBirthDate:
+        typeof bundle.profile.profileBirthDate === 'string'
+          ? bundle.profile.profileBirthDate
+          : settings.profileBirthDate,
+    });
+  }
 }

@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { MessageList } from '../components/MessageList';
+import { ageFromBirthDate } from '../dates';
 import { formatStamp } from '../format';
 import { useI18n } from '../i18n';
 import { listBackups, loadBackup } from '../storage';
@@ -10,7 +11,10 @@ import { spacing, useColors, type Palette } from '../theme';
 import {
   backgroundLabel,
   normalizeBackgrounds,
+  fatherRelationLabel,
+  normalizeChildren,
   normalizeEntries,
+  normalizeEvents,
   relationshipLabel,
   type ChatBackup,
 } from '../types';
@@ -94,8 +98,10 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
   }, [chatId, backupId]);
 
   const facts = normalizeEntries(backup?.facts);
-  const events = normalizeEntries(backup?.events);
+  const events = normalizeEvents(backup?.events);
   const backgrounds = normalizeBackgrounds(backup?.backgrounds);
+  const children = normalizeChildren(backup?.children);
+  const birthAge = ageFromBirthDate(backup?.birthDate ?? '');
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
@@ -110,7 +116,7 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
         <ActivityIndicator color={colors.accent} style={styles.loader} />
       ) : backup ? (
         <ScrollView contentContainerStyle={styles.reader}>
-          {backup.relationship || backgrounds.length || facts.length || events.length || backup.context.trim() ? (
+          {backup.relationship || backgrounds.length || facts.length || events.length || backup.context.trim() || backup.birthDate || children.length ? (
             <View style={styles.context}>
               <Text style={styles.contextLabel}>{t('backup.context')}</Text>
               {backup.relationship ? (
@@ -119,6 +125,26 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
               {backgrounds.length ? (
                 <Text style={styles.contextBody}>
                   {t('backup.backgrounds', { value: backgrounds.map((id) => backgroundLabel(id)).join(', ') })}
+                </Text>
+              ) : null}
+              {backup.birthDate && birthAge != null ? (
+                <Text style={styles.contextBody}>
+                  {t('backup.birth', {
+                    date: backup.birthDate,
+                    age: birthAge === 1 ? t('form.ageYear') : t('form.ageYears', { age: birthAge }),
+                  })}
+                </Text>
+              ) : null}
+              {children.length ? (
+                <Text style={styles.contextBody} selectable>
+                  {t('backup.children')}{'\n'}
+                  {children
+                    .map((child) => {
+                      const age = ageFromBirthDate(child.birthDate);
+                      const ageText = age != null ? (age === 1 ? t('form.ageYear') : t('form.ageYears', { age })) : child.age;
+                      return `• ${[child.name, child.birthDate, ageText, child.fatherName, fatherRelationLabel(child.fatherRelation)].filter(Boolean).join(' · ')}`;
+                    })
+                    .join('\n')}
                 </Text>
               ) : null}
               {facts.length ? (
@@ -130,7 +156,7 @@ export function BackupReaderScreen({ chatId, backupId, onBack }: ReaderProps) {
               {events.length ? (
                 <Text style={styles.contextBody} selectable>
                   {t('backup.events')}{'\n'}
-                  {events.map((entry) => `• ${entry.text}`).join('\n')}
+                  {events.map((entry) => `• ${entry.date ? `${entry.date} · ` : ''}${entry.text}`).join('\n')}
                 </Text>
               ) : null}
               {backup.context.trim() ? (

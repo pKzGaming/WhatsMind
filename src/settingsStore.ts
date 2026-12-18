@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 
+import { normalizeBirthDate } from './dates';
 import { normalizeAudioLanguage, normalizeOutputLanguage } from './languages';
 import type { AppSettings, ProviderId } from './types';
 
@@ -8,6 +9,9 @@ const GROQ_KEY = 'vtt_groq_api_key';
 const OPENAI_KEY = 'vtt_openai_api_key';
 const PROVIDER_KEY = 'vtt_provider';
 const STYLE_KEY = 'whatsmind_writing_style';
+const PROFILE_NAME_KEY = 'whatsmind_profile_name';
+const WHATSAPP_NAME_KEY = 'whatsmind_whatsapp_name';
+const PROFILE_BIRTH_KEY = 'whatsmind_profile_birth_date';
 const AUDIO_LANGUAGE_KEY = 'whatsmind_audio_language';
 const OUTPUT_LANGUAGE_KEY = 'whatsmind_output_language';
 
@@ -16,6 +20,9 @@ export const defaultSettings: AppSettings = {
   openaiApiKey: '',
   provider: 'groq',
   writingStyle: '',
+  profileName: '',
+  whatsappName: '',
+  profileBirthDate: '',
   audioLanguage: 'auto',
   outputLanguage: 'original',
 };
@@ -43,11 +50,14 @@ function normalizeProvider(value: string | null): ProviderId {
 }
 
 export async function loadSettings(): Promise<AppSettings> {
-  const [groqApiKey, openaiApiKey, provider, writingStyle, audioLanguage, outputLanguage] = await Promise.all([
+  const [groqApiKey, openaiApiKey, provider, writingStyle, profileName, whatsappName, profileBirthDate, audioLanguage, outputLanguage] = await Promise.all([
     readSecret(GROQ_KEY),
     readSecret(OPENAI_KEY),
     SecureStore.getItemAsync(PROVIDER_KEY),
     AsyncStorage.getItem(STYLE_KEY),
+    AsyncStorage.getItem(PROFILE_NAME_KEY),
+    AsyncStorage.getItem(WHATSAPP_NAME_KEY),
+    AsyncStorage.getItem(PROFILE_BIRTH_KEY),
     AsyncStorage.getItem(AUDIO_LANGUAGE_KEY),
     AsyncStorage.getItem(OUTPUT_LANGUAGE_KEY),
   ]);
@@ -57,6 +67,9 @@ export async function loadSettings(): Promise<AppSettings> {
     openaiApiKey,
     provider: normalizeProvider(provider),
     writingStyle: writingStyle ?? '',
+    profileName: profileName ?? '',
+    whatsappName: whatsappName ?? '',
+    profileBirthDate: normalizeBirthDate(profileBirthDate ?? ''),
     audioLanguage: normalizeAudioLanguage(audioLanguage),
     outputLanguage: normalizeOutputLanguage(outputLanguage),
   };
@@ -68,6 +81,9 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
     openaiApiKey: settings.openaiApiKey.trim(),
     provider: normalizeProvider(settings.provider),
     writingStyle: settings.writingStyle.trim(),
+    profileName: settings.profileName.trim(),
+    whatsappName: settings.whatsappName.trim(),
+    profileBirthDate: normalizeBirthDate(settings.profileBirthDate),
     audioLanguage: normalizeAudioLanguage(settings.audioLanguage),
     outputLanguage: normalizeOutputLanguage(settings.outputLanguage),
   };
@@ -77,6 +93,9 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
     writeSecret(OPENAI_KEY, next.openaiApiKey),
     SecureStore.setItemAsync(PROVIDER_KEY, next.provider),
     AsyncStorage.setItem(STYLE_KEY, next.writingStyle),
+    AsyncStorage.setItem(PROFILE_NAME_KEY, next.profileName),
+    AsyncStorage.setItem(WHATSAPP_NAME_KEY, next.whatsappName),
+    AsyncStorage.setItem(PROFILE_BIRTH_KEY, next.profileBirthDate),
     AsyncStorage.setItem(AUDIO_LANGUAGE_KEY, next.audioLanguage),
     AsyncStorage.setItem(OUTPUT_LANGUAGE_KEY, next.outputLanguage),
   ]);

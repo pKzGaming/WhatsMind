@@ -1,6 +1,9 @@
+import { stripCheckBlock } from './chatCheck';
+import { ageFromBirthDate, eventDates, normalizeBirthDate, stripLeadingDate } from './dates';
 import { createId, formatStamp } from './format';
 import { errorFromResponse, isContextLimitError, ProviderRequestError } from './providerError';
 import { activeLocale, languageName, tf } from './i18n';
+import { loadSettings } from './settingsStore';
 import {
   needsTranslation,
   type AudioLanguageSetting,
@@ -10,9 +13,15 @@ import {
 import {
   entryKey,
   normalizeBackgrounds,
+  normalizeChildren,
   normalizeEntries,
+  normalizeFatherRelation,
+  normalizeEvents,
+  messageImagePaths,
   type BackgroundId,
   type ChatMessage,
+  type ChildEntry,
+  type EventDraft,
   type ProfileEntry,
   type ProviderId,
   type RelationshipId,
@@ -71,10 +80,140 @@ function todayLabel(english: boolean): string {
   }).format(new Date());
 }
 
+const WEEKDAYS_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+const WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function calendarDayLabel(date: Date, english: boolean): string {
+  const weekdays = english ? WEEKDAYS_EN : WEEKDAYS_DE;
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${weekdays[date.getDay()]}, ${day}.${month}.${date.getFullYear()}`;
+}
+
+function currentMomentLabel(now: Date, english: boolean): string {
+  const hours = String(now.getHours()).padStart(2, '0');
+  const minutes = String(now.getMinutes()).padStart(2, '0');
+  const day = calendarDayLabel(now, english);
+  return english ? `${day}, ${hours}:${minutes}` : `${day}, ${hours}:${minutes} Uhr`;
+}
+
+const TIME_CHECK_DE =
+  'WICHTIG ZUR ZEITLICHEN EINORDNUNG: Achte bei hochgeladenen Chat-Screenshots (auf die Uhrzeiten in den Sprechblasen sowie Datums-Banner wie \'Heute\', \'Gestern\' oder ein Datum) und bei importierten WhatsApp-Nachrichten auf die Zeitstempel und vergleiche sie mit dem aktuellen Zeitpunkt oben.\n- WICHTIGE AUSNAHME (Kontext-Screenshots): Wenn der Nutzer ein älteres Bild nur als Hintergrund-Info schickt (z. B. erkennbar an seinem Begleittext wie \'Das hat sie früher geschrieben\' oder weil im Chat direkt davor bereits aktuellere Nachrichten von heute vorliegen), behandle es nur als Vorgeschichte – gehe NICHT fälschlicherweise davon aus, dass ihr aktuell keinen Kontakt habt.\n- Nur wenn die ALLERLETZTE aktuelle Nachricht im Gespräch tatsächlich schon viele Stunden oder Tage zurückliegt, passe deinen Tonfall und deine Antwortvorschläge entspannt an diesen zeitlichen Abstand und die aktuelle Tageszeit an.';
+
+const TIME_CHECK_EN =
+  'IMPORTANT FOR PLACING MESSAGES IN TIME: On uploaded chat screenshots, watch the times in the bubbles and date banners such as "Today", "Yesterday" or a date, and on imported WhatsApp messages watch the timestamps, and compare them with the current moment above.\n- IMPORTANT EXCEPTION (context screenshots): If the user sends an older image only as background information (for example recognizable from accompanying text such as "She wrote this earlier", or because more recent messages from today already appear directly before it in the chat), treat it only as backstory. Do NOT wrongly assume that you currently have no contact.\n- Only if the VERY LAST current message in the conversation is actually many hours or days old, adapt your tone and reply suggestions calmly to that gap and to the current time of day.';
+
+function calendarPrompt(english: boolean): string {
+  const now = new Date();
+  const start = new Date(now);
+  start.setHours(12, 0, 0, 0);
+  const days: string[] = [];
+  for (let offset = 0; offset < 14; offset += 1) {
+    const date = new Date(start);
+    date.setDate(start.getDate() + offset);
+    days.push(calendarDayLabel(date, english));
+  }
+  const [today, ...upcoming] = days;
+  const moment = currentMomentLabel(now, english);
+  if (english) {
+    return `Current date: ${today}. Upcoming days: ${upcoming.join('; ')}. Read weekdays and dates from this overview. Do not estimate them.\nCurrent moment: ${moment}.\n${TIME_CHECK_EN}`;
+  }
+  return `Aktuelles Datum: ${today}. Kommende Tage: ${upcoming.join('; ')}. Lies Wochentage und Daten aus dieser Übersicht ab und schätze sie nicht.\nAktueller Zeitpunkt: ${moment}.\n${TIME_CHECK_DE}`;
+}
+
 function bulletLines(entries: ProfileEntry[]): string {
   return normalizeEntries(entries)
     .map((entry) => `- ${entry.text}`)
     .join('\n');
+}
+
+function eventLines(entries: ProfileEntry[]): string {
+  return normalizeEvents(entries)
+    .map((entry) => {
+      const stamp = entry.date ? `${entry.date}${entry.isoDate ? ` (${entry.isoDate})` : ''}: ` : '';
+      return `- ${stamp}${entry.text}`;
+    })
+    .join('\n');
+}
+
+function ageLabel(age: number, english: boolean): string {
+  if (english) return age === 1 ? '1 year' : `${age} years`;
+  return age === 1 ? '1 Jahr' : `${age} Jahre`;
+}
+
+function userBirthLine(birthDate: string, english: boolean): string {
+  const normalized = normalizeBirthDate(birthDate);
+  const age = ageFromBirthDate(normalized);
+  if (!normalized || age == null) {
+    return english ? 'Birth date of the user: not specified.' : 'Geburtsdatum des Nutzers: nicht angegeben.';
+  }
+  return english
+    ? `Birth date of the user: ${normalized}, current age: ${ageLabel(age, true)}.`
+    : `Geburtsdatum des Nutzers: ${normalized}, aktuelles Alter: ${ageLabel(age, false)}.`;
+}
+
+function fatherRelationText(relation: ChildEntry['fatherRelation'], english: boolean): string {
+  if (relation === 'partner') return english ? 'current partner' : 'Aktueller Partner';
+  if (relation === 'user') return english ? 'Me / user' : 'Ich / Nutzer';
+  return english ? 'ex-partner / separated – NOT together anymore!' : 'Ex-Partner / getrennt – NICHT mehr zusammen!';
+}
+
+function personDetailLines(
+  birthDate: string,
+  children: ChildEntry[],
+  english: boolean,
+  relationship: RelationshipId,
+): string[] {
+  const normalized = normalizeBirthDate(birthDate);
+  const age = ageFromBirthDate(normalized);
+  const lines = [
+    normalized && age != null
+      ? english
+        ? `Birth date of the person: ${normalized}, current age: ${ageLabel(age, true)}.`
+        : `Geburtsdatum der Person: ${normalized}, aktuelles Alter: ${ageLabel(age, false)}.`
+      : english
+        ? 'Birth date of the person: not specified.'
+        : 'Geburtsdatum der Person: nicht angegeben.',
+  ];
+  const kids = normalizeChildren(children);
+  if (!kids.length) {
+    lines.push(english ? 'Children of the person: none entered.' : 'Kinder der Person: keine eingetragen.');
+    return lines;
+  }
+  const rows = kids.map((child) => {
+    const name = child.name || (english ? 'Child' : 'Kind');
+    const childAge = ageFromBirthDate(child.birthDate);
+    const ageText =
+      childAge != null
+        ? ageLabel(childAge, english)
+        : child.age || (english ? 'age not specified' : 'Alter nicht angegeben');
+    const born = child.birthDate ? (english ? `, born ${child.birthDate}` : `, geboren ${child.birthDate}`) : '';
+    const relation = normalizeFatherRelation(child.fatherRelation);
+    const father =
+      child.fatherName ||
+      (relation === 'user' ? (english ? 'Me / user' : 'Ich / Nutzer') : english ? 'not specified' : 'nicht angegeben');
+    return english
+      ? `- Child: ${name} (age ${ageText}${born}), father: ${father} (${fatherRelationText(relation, true)})`
+      : `- Kind: ${name} (Alter ${ageText}${born}), Vater: ${father} (${fatherRelationText(relation, false)})`;
+  });
+  lines.push(`${english ? 'Children of the person' : 'Kinder der Person'}:\n${rows.join('\n')}`);
+  if (english) {
+    lines.push(
+      'If a father is marked "ex-partner / separated", the person and that father are definitely NOT together anymore, even if the chat talks a lot about the father or shared topics about the child. If the person is in the getting-to-know phase or single, the same applies: they are not together, unless that child is explicitly marked "current partner" or "Me / user".',
+    );
+  } else {
+    lines.push(
+      'Wenn beim Vater „Ex-Partner / getrennt“ steht, sind die Person und dieser Vater definitiv NICHT mehr zusammen, selbst wenn im Chat viel über den Vater oder gemeinsame Kindesthemen gesprochen wird. Wenn die Person in der Kennenlernphase oder Single ist, gilt dasselbe: Die beiden sind nicht zusammen, außer beim Kind steht ausdrücklich „Aktueller Partner“ oder „Ich / Nutzer“.',
+    );
+  }
+  if (relationship === 'dating') {
+    lines.push(
+      english
+        ? 'The person is in the getting-to-know phase or single.'
+        : 'Die Person ist in der Kennenlernphase bzw. Single.',
+    );
+  }
+  return lines;
 }
 
 const EN_RELATIONSHIP_GUIDE: Record<RelationshipId, string> = {
@@ -147,15 +286,20 @@ export function personSystemPrompt(
   facts: ProfileEntry[] = [],
   events: ProfileEntry[] = [],
   replyLanguage: SpeechLanguageId = 'de',
+  birthDate = '',
+  children: ChildEntry[] = [],
 ): string {
-  if (replyLanguage !== 'de') return englishPersonPrompt(context, relationship, backgrounds, facts, events, replyLanguage);
+  if (replyLanguage !== 'de') {
+    return englishPersonPrompt(context, relationship, backgrounds, facts, events, replyLanguage, birthDate, children);
+  }
   const selected = normalizeBackgrounds(backgrounds);
   const savedFacts = normalizeEntries(facts);
-  const savedEvents = normalizeEntries(events);
+  const savedEvents = normalizeEvents(events);
   const lines = [
     'Du antwortest auf Deutsch. Sei klar, hilfreich und achte auf den Ton der Unterhaltung.',
     `Heutiges Datum: ${todayLabel(false)}. Nutze es, um Termine zeitlich einzuordnen. Vergangene Termine behandelst du als erledigt, kommende Termine berücksichtigst du aktiv.`,
     `Beziehungsstatus: ${DE_RELATIONSHIP[relationship]}. ${RELATIONSHIP_GUIDE[relationship]} Richte Antwortvorschläge und den einfühlsamen Tonfall-Check an dieser Nähe aus.`,
+    ...personDetailLines(birthDate, children, false, relationship),
   ];
   if (selected.length === 0) {
     lines.push('Besondere Hintergründe und Bedürfnisse: keine angegeben.');
@@ -174,7 +318,7 @@ export function personSystemPrompt(
   );
   lines.push(
     savedEvents.length
-      ? `Termine und Ereignisse:\n${bulletLines(savedEvents)}`
+      ? `Termine und Ereignisse, chronologisch vom ältesten zum neuesten Datum:\n${eventLines(savedEvents)}`
       : 'Termine und Ereignisse: keine.',
   );
   const notes = context.trim();
@@ -195,15 +339,18 @@ function englishPersonPrompt(
   facts: ProfileEntry[],
   events: ProfileEntry[],
   replyLanguage: SpeechLanguageId,
+  birthDate: string,
+  children: ChildEntry[],
 ): string {
   const selected = normalizeBackgrounds(backgrounds);
   const savedFacts = normalizeEntries(facts);
-  const savedEvents = normalizeEntries(events);
+  const savedEvents = normalizeEvents(events);
   const language = languageName(replyLanguage, 'en');
   const lines = [
     `Reply only in ${language}. Be clear, helpful and pay attention to the tone of the conversation.`,
     `Today's date: ${todayLabel(true)}. Use it to place appointments in time. Treat past appointments as done and actively keep upcoming ones in mind.`,
     `Relationship status: ${EN_RELATIONSHIP[relationship]}. ${EN_RELATIONSHIP_GUIDE[relationship]} Match reply suggestions and the tone check to this closeness.`,
+    ...personDetailLines(birthDate, children, true, relationship),
   ];
   if (selected.length === 0) {
     lines.push('Particular backgrounds and needs: none given.');
@@ -217,7 +364,9 @@ function englishPersonPrompt(
       : 'Lasting facts about the person: none.',
   );
   lines.push(
-    savedEvents.length ? `Appointments and events:\n${bulletLines(savedEvents)}` : 'Appointments and events: none.',
+    savedEvents.length
+      ? `Appointments and events, chronological from the oldest to the newest date:\n${eventLines(savedEvents)}`
+      : 'Appointments and events: none.',
   );
   const notes = context.trim();
   lines.push(
@@ -231,6 +380,12 @@ function englishPersonPrompt(
 const TONE_CHECK =
   'Einfühlsamer Tonfall-Check: Wenn im Personen-Kontext sensible Themen stehen (zum Beispiel Depression, Borderline, Überforderung, Angst, Krise, Trauer oder Ähnliches) und ein eigener Antwort-Entwurf geschickt wird oder um eine Antwort gebeten wird, prüfe zuerst, ob diese Formulierung in der Situation ungewollt druckvoll, vorwurfsvoll oder missverständlich wirken könnte. Berücksichtige dabei, wie nah ihr euch laut Beziehungsstatus steht: In einer Kennenlernphase ist der Ton behutsamer, in einer festen Beziehung, Freundschaft oder Familie darf er vertrauter sein. Falls die Formulierung heikel wirkt, gib zuerst einen kurzen, konstruktiven Hinweis und schlage direkt danach eine behutsamere Alternative vor. Falls die Formulierung passt, antworte ohne diesen Hinweis.';
 
+const CHAT_QUALITY_DE =
+  'Bei hochgeladenen WhatsApp-Screenshots sind Sprechblasen auf der RECHTEN Seite (meist grün/smaragdgrün) IMMER Nachrichten vom Nutzer selbst, und Sprechblasen auf der LINKEN Seite (meist dunkelgrau/weiß) IMMER Nachrichten vom Gesprächspartner. Verwechsle niemals Sender und Empfänger.\n\nWenn der Nutzer einen Screenshot oder eine Nachricht schickt, beschreibe NICHT umständlich, was auf dem Bild zu sehen ist, sondern komm direkt auf den Punkt. Wenn du Antwortvorschläge formulierst, schreibe sie wie echte, natürliche WhatsApp-Nachrichten (kurz, authentisch, ohne geschwollene KI-Floskeln oder unnötige Anführungszeichen), damit der Nutzer sie sofort 1:1 kopieren kann.\n\nWenn du eine konkrete WhatsApp-Nachricht zum Versenden vorschlägst, setze genau diese Nachricht zwischen die Marker [VORSCHLAG] und [/VORSCHLAG], ohne zusätzliche Anführungszeichen.\n\nStelle JEDER Antwort intern einen kurzen Selbstprüfungs-Block in den Tags <check>...</check> voran. Prüfe darin in 3–4 kurzen Stichpunkten:\n- Wer hat welche Nachricht geschrieben (Rechts = Nutzer, Links = Gesprächspartner; Ex-Partner/Kindesvater nicht mit aktuellem Partner verwechseln)?\n- Wie ist der zeitliche Abstand zwischen der letzten Nachricht und der aktuellen Uhrzeit?\n- Welche Fakten, Termine oder besonderen Hintergründe aus dem Steckbrief sind hier wichtig?\n- Ergibt meine geplante Antwort im Gesamtzusammenhang wirklich Sinn und trifft sie den richtigen Ton?\nErst NACH </check> schreibst du die eigentliche, durchdachte Antwort, inklusive [VORSCHLAG]...[/VORSCHLAG], falls du eine Nachricht vorschlägst.\n\nWenn der Nutzer gleichzeitig Chat-Screenshots und transkribierte Sprachmemos in einer Nachricht sendet, ordne den Inhalt der Sprachmemos anhand des Gesprächsflusses und der Uhrzeiten sinnvoll in den Verlauf der Screenshots ein.';
+
+const CHAT_QUALITY_EN =
+  'On uploaded WhatsApp screenshots, bubbles on the RIGHT side (usually green/emerald) are ALWAYS messages from the user, and bubbles on the LEFT side (usually dark gray/white) are ALWAYS messages from the conversation partner. Never mix up sender and recipient.\n\nWhen the user sends a screenshot or a message, do NOT describe at length what is visible in the image. Get straight to the point. When you write reply suggestions, write them like real, natural WhatsApp messages (short, authentic, without inflated AI phrases or unnecessary quotation marks), so the user can copy them immediately as they are.\n\nWhen you suggest a concrete WhatsApp message to send, put exactly that message between the markers [VORSCHLAG] and [/VORSCHLAG], without extra quotation marks.\n\nBefore EVERY reply, internally prepend a short self-check block in the tags <check>...</check>. Check these points in 3–4 short bullets:\n- Who wrote which message (right = user, left = conversation partner; do not confuse an ex-partner or the child’s father with the current partner)?\n- What is the time gap between the last message and the current time?\n- Which facts, appointments or particular backgrounds from the profile matter here?\n- Does my planned reply really make sense in the full context and hit the right tone?\nOnly AFTER </check> write the actual, considered reply, including [VORSCHLAG]...[/VORSCHLAG] if you suggest a message.\n\nIf the user sends chat screenshots and transcribed voice memos in the same message, place the voice-memo content into the screenshot conversation by following the flow of the chat and the timestamps.';
+
 export function chatSystemPrompt(
   context: string,
   writingStyle: string,
@@ -240,9 +395,11 @@ export function chatSystemPrompt(
   facts: ProfileEntry[] = [],
   events: ProfileEntry[] = [],
   replyLanguage: SpeechLanguageId = 'de',
+  birthDate = '',
+  children: ChildEntry[] = [],
 ): string {
   const style = writingStyle.trim();
-  const profile = personSystemPrompt(context, relationship, backgrounds, facts, events, replyLanguage);
+  const profile = personSystemPrompt(context, relationship, backgrounds, facts, events, replyLanguage, birthDate, children);
   if (replyLanguage !== 'de') {
     const language = languageName(replyLanguage, 'en');
     let styleBlock: string;
@@ -254,7 +411,7 @@ export function chatSystemPrompt(
     } else {
       styleBlock = `No personal writing style is saved yet. Answer naturally in ${language} and do not invent a private style. The person context and the tone check still apply.`;
     }
-    return `${profile}\n\n${EN_TONE_CHECK}\n\n${styleBlock}`;
+    return `${profile}\n\n${EN_TONE_CHECK}\n\n${CHAT_QUALITY_EN}\n\n${styleBlock}`;
   }
   let styleBlock: string;
   if (!useOwnStyle) {
@@ -266,7 +423,7 @@ export function chatSystemPrompt(
     styleBlock =
       'Es ist noch kein persönlicher Schreibstil hinterlegt. Antworte natürlich auf Deutsch, ohne einen Privatstil zu erfinden. Der Personen-Kontext und der einfühlsame Tonfall-Check bleiben gültig.';
   }
-  return `${profile}\n\n${TONE_CHECK}\n\n${styleBlock}`;
+  return `${profile}\n\n${TONE_CHECK}\n\n${CHAT_QUALITY_DE}\n\n${styleBlock}`;
 }
 
 export function historyAsText(messages: ChatMessage[]): string {
@@ -276,7 +433,7 @@ export function historyAsText(messages: ChatMessage[]): string {
       const english = activeLocale() === 'en';
       const who = message.role === 'user' ? (english ? 'User' : 'Nutzer') : english ? 'Assistant' : 'Assistent';
       const lines = [`[${formatStamp(message.createdAt)}] ${who}: ${message.text}`.trim()];
-      if (message.imagePath) {
+      if (messageImagePaths(message).length) {
         lines.push(
           message.imageDescription
             ? `Screenshot: ${message.imageDescription}`
@@ -357,6 +514,7 @@ export async function proofreadTranscript(options: {
     apiKey: options.apiKey,
     vision: false,
     temperature: 0.2,
+    partnerName: options.personName,
     messages: [
       { role: 'system', content: lines.join('\n\n') },
       { role: 'user', content: options.text },
@@ -392,14 +550,46 @@ export async function translateTranscript(options: {
   return reply.trim() || options.text;
 }
 
+function identityPrompt(
+  profileName: string,
+  whatsappName: string,
+  partnerName: string | undefined,
+  english: boolean,
+  birthDate: string,
+): string {
+  const name = profileName.trim() || (english ? 'not specified' : 'nicht angegeben');
+  const whatsapp = whatsappName.trim() || (english ? 'not specified' : 'nicht angegeben');
+  const partner = partnerName?.trim() || (english ? 'not specified' : 'nicht angegeben');
+  const birth = userBirthLine(birthDate, english);
+  if (english) {
+    return `The user is named ${name} and writes in WhatsApp under the display name '${whatsapp}'. The conversation partner in the chat is ${partner}. ${birth} Distinguish precisely between statements and nicknames of the user and those of the conversation partner. If the user calls the partner "Minou", that is a nickname for the partner and not the other way around. Facts and appointments about the partner must not be assigned to the user, and the reverse is also true.`;
+  }
+  return `Der Nutzer heißt ${name} und schreibt in WhatsApp unter dem Anzeigenamen '${whatsapp}'. Der Gesprächspartner im Chat ist ${partner}. ${birth} Unterscheide genau zwischen Aussagen und Spitznamen des Nutzers und denen des Gesprächspartners. Wenn der Nutzer den Gesprächspartner „Minou“ nennt, ist das ein Kosename für den Gesprächspartner und nicht umgekehrt. Fakten und Termine des Gesprächspartners gehören nicht zum Nutzer, und umgekehrt.`;
+}
+
 export async function completeChat(options: {
   provider: ProviderId;
   apiKey: string;
   messages: ApiMessage[];
   vision: boolean;
   temperature?: number;
+  partnerName?: string;
+  maxTokens?: number;
 }): Promise<string> {
   const model = options.vision ? VISION_MODELS[options.provider] : TEXT_MODELS[options.provider];
+  const settings = await loadSettings().catch(() => null);
+  const english = activeLocale() === 'en';
+  const identity = identityPrompt(
+    settings?.profileName ?? '',
+    settings?.whatsappName ?? '',
+    options.partnerName,
+    english,
+    settings?.profileBirthDate ?? '',
+  );
+  const messages: ApiMessage[] = [
+    { role: 'system', content: `${calendarPrompt(english)}\n\n${identity}` },
+    ...options.messages,
+  ];
   let response: Response;
   try {
     response = await fetch(ENDPOINTS[options.provider], {
@@ -411,8 +601,9 @@ export async function completeChat(options: {
       },
       body: JSON.stringify({
         model,
-        messages: options.messages,
+        messages,
         ...(options.temperature == null ? {} : { temperature: options.temperature }),
+        ...(options.maxTokens == null ? {} : { max_tokens: options.maxTokens }),
       }),
     });
   } catch {
@@ -444,10 +635,13 @@ export async function summarizeConversation(options: {
   backgrounds?: BackgroundId[];
   facts?: ProfileEntry[];
   events?: ProfileEntry[];
+  birthDate?: string;
+  children?: ChildEntry[];
   messages: ChatMessage[];
   provider: ProviderId;
   apiKey: string;
   replyLanguage?: SpeechLanguageId;
+  partnerName?: string;
 }): Promise<string> {
   const replyLanguage = options.replyLanguage ?? 'de';
   const profile = personSystemPrompt(
@@ -457,6 +651,8 @@ export async function summarizeConversation(options: {
     options.facts ?? [],
     options.events ?? [],
     replyLanguage,
+    options.birthDate ?? '',
+    options.children ?? [],
   );
   const english = replyLanguage !== 'de';
   const language = languageName(replyLanguage, english ? 'en' : 'de');
@@ -477,6 +673,7 @@ export async function summarizeConversation(options: {
       provider: options.provider,
       apiKey: options.apiKey,
       vision: false,
+      partnerName: options.partnerName,
       messages: [
         {
           role: 'system',
@@ -495,6 +692,7 @@ export async function summarizeConversation(options: {
         provider: options.provider,
         apiKey: options.apiKey,
         vision: false,
+        partnerName: options.partnerName,
         messages: [
           {
             role: 'system',
@@ -510,6 +708,7 @@ export async function summarizeConversation(options: {
     provider: options.provider,
     apiKey: options.apiKey,
     vision: false,
+    partnerName: options.partnerName,
     messages: [
       {
         role: 'system',
@@ -529,9 +728,12 @@ export function buildChatRequest(options: {
   backgrounds?: BackgroundId[];
   facts?: ProfileEntry[];
   events?: ProfileEntry[];
+  birthDate?: string;
+  children?: ChildEntry[];
   history: ChatMessage[];
   text: string;
-  imageBase64: string | null;
+  imageBase64s: string[];
+  includesVoiceMemos?: boolean;
   writingStyle: string;
   useOwnStyle: boolean;
   replyLanguage?: SpeechLanguageId;
@@ -550,34 +752,49 @@ export function buildChatRequest(options: {
         options.facts ?? [],
         options.events ?? [],
         replyLanguage,
+        options.birthDate ?? '',
+        options.children ?? [],
       ),
     },
   ];
 
   for (const message of options.history) {
     if (message.role === 'note') continue;
-    let text = message.text.trim();
+    let text = (message.role === 'assistant' ? stripCheckBlock(message.text) : message.text).trim();
     if (message.role === 'user' && message.imageDescription) {
-      text = `${text}\n\n[${english ? 'Saved screenshot description' : 'Gespeicherte Beschreibung des Screenshots'}: ${message.imageDescription}]`.trim();
+      text = `${text}\n\n[${english ? 'Saved screenshot description' : 'Gespeicherte Beschreibung des Screenshots'}: ${stripCheckBlock(message.imageDescription)}]`.trim();
     }
     if (!text) continue;
     messages.push({ role: message.role, content: text });
   }
 
-  if (options.imageBase64) {
+  if (options.imageBase64s.length) {
     const question = options.text.trim();
+    const many = options.imageBase64s.length > 1;
+    const voiceHint = options.includesVoiceMemos
+      ? english
+        ? 'The text also contains transcribed voice memos. Place them into the screenshot conversation by following the chat flow and the timestamps.'
+        : 'Der Text enthält außerdem transkribierte Sprachmemos. Ordne sie anhand des Gesprächsflusses und der Uhrzeiten in den Verlauf der Screenshots ein.'
+      : '';
     const instruction = question
       ? english
-        ? `${question}\n\nFirst briefly describe what is visible in the image, then answer. The person context also applies to the image.`
-        : `${question}\n\nBeschreibe zuerst knapp, was auf dem Bild zu sehen ist, und antworte danach. Der Personen-Kontext gilt auch für das Bild.`
+        ? `${question}\n\nRead the screenshots in this order, keep sender and recipient apart, and answer directly. The person context also applies to the images.${voiceHint ? `\n${voiceHint}` : ''}`
+        : `${question}\n\nLies die Screenshots in dieser Reihenfolge, unterscheide Sender und Empfänger und antworte direkt. Der Personen-Kontext gilt auch für die Bilder.${voiceHint ? `\n${voiceHint}` : ''}`
       : english
-        ? `Describe this screenshot precisely in ${languageName(replyLanguage, 'en')} and relate it to the person context.`
-        : 'Beschreibe diesen Screenshot genau auf Deutsch und gehe auf den Personen-Kontext ein.';
+        ? many
+          ? 'Read these screenshots in order, keep sender and recipient apart, and answer directly in relation to the person context.'
+          : 'Read this screenshot, keep sender and recipient apart, and answer directly in relation to the person context.'
+        : many
+          ? 'Lies diese Screenshots der Reihe nach, unterscheide Sender und Empfänger und antworte direkt mit Bezug auf den Personen-Kontext.'
+          : 'Lies diesen Screenshot, unterscheide Sender und Empfänger und antworte direkt mit Bezug auf den Personen-Kontext.';
     messages.push({
       role: 'user',
       content: [
         { type: 'text', text: instruction },
-        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${options.imageBase64}` } },
+        ...options.imageBase64s.map((image) => ({
+          type: 'image_url' as const,
+          image_url: { url: `data:image/jpeg;base64,${image}` },
+        })),
       ],
     });
   } else if (options.text.trim()) {
@@ -603,6 +820,61 @@ export function mergeEntries(current: ProfileEntry[], incoming: string[]): Profi
   return added ? next : normalizeEntries(current);
 }
 
+export function mergeEvents(current: ProfileEntry[], incoming: Array<EventDraft | string>): ProfileEntry[] {
+  const next = normalizeEvents(current);
+  let added = false;
+  for (const raw of incoming) {
+    const draft = typeof raw === 'string' ? eventDraftFromUnknown(raw) : eventDraftFromUnknown(raw);
+    if (!draft) continue;
+    const key = entryKey(`${draft.isoDate}|${draft.text}`);
+    const existing = next.find((entry) => entryKey(`${entry.isoDate ?? ''}|${entry.text}`) === key);
+    if (existing) {
+      if (!existing.isoDate && draft.isoDate) {
+        existing.date = draft.date;
+        existing.isoDate = draft.isoDate;
+        added = true;
+      }
+      continue;
+    }
+    next.push({ id: createId(), text: draft.text, date: draft.date, isoDate: draft.isoDate });
+    added = true;
+  }
+  return added ? normalizeEvents(next) : normalizeEvents(current);
+}
+
+function eventDraftFromUnknown(value: unknown): EventDraft | null {
+  let text = '';
+  let date = '';
+  let isoDate = '';
+  if (typeof value === 'string') {
+    text = value.replace(/\s+/g, ' ').trim();
+  } else if (value && typeof value === 'object') {
+    const record = value as { text?: unknown; description?: unknown; date?: unknown; isoDate?: unknown };
+    const rawText = typeof record.text === 'string' ? record.text : typeof record.description === 'string' ? record.description : '';
+    text = rawText.replace(/\s+/g, ' ').trim();
+    date = typeof record.date === 'string' ? record.date.trim() : '';
+    isoDate = typeof record.isoDate === 'string' ? record.isoDate.trim() : '';
+  }
+  if (!text || text.length > 280) return null;
+  const dates = eventDates(date, isoDate, text);
+  return { text: dates.date ? stripLeadingDate(text) : text, date: dates.date, isoDate: dates.isoDate };
+}
+
+function cleanEventItems(value: unknown): EventDraft[] {
+  if (!Array.isArray(value)) return [];
+  const items: EventDraft[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const draft = eventDraftFromUnknown(item);
+    if (!draft) continue;
+    const key = entryKey(`${draft.isoDate}|${draft.text}`);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(draft);
+  }
+  return items.slice(0, 20);
+}
+
 function cleanMemoryItems(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const items: string[] = [];
@@ -619,7 +891,7 @@ function cleanMemoryItems(value: unknown): string[] {
   return items.slice(0, 20);
 }
 
-function parseMemoryPayload(raw: string): { facts: string[]; events: string[] } {
+function parseMemoryPayload(raw: string): { facts: string[]; events: EventDraft[] } {
   const cleaned = raw.replace(/```json|```/gi, '').trim();
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
@@ -628,26 +900,35 @@ function parseMemoryPayload(raw: string): { facts: string[]; events: string[] } 
   }
   try {
     const parsed = JSON.parse(cleaned.slice(start, end + 1)) as { facts?: unknown; events?: unknown };
-    return { facts: cleanMemoryItems(parsed.facts), events: cleanMemoryItems(parsed.events) };
+    return { facts: cleanMemoryItems(parsed.facts), events: cleanEventItems(parsed.events) };
   } catch {
     throw new Error(tf('error.noFacts'));
   }
 }
 
-function memoryPrompt(facts: ProfileEntry[], events: ProfileEntry[], replyLanguage: SpeechLanguageId): string {
+function memoryPrompt(
+  facts: ProfileEntry[],
+  events: ProfileEntry[],
+  replyLanguage: SpeechLanguageId,
+  birthDate: string,
+  children: ChildEntry[],
+  relationship: RelationshipId,
+): string {
   const english = replyLanguage !== 'de';
   const knownFacts = bulletLines(facts) || (english ? '- none' : '- keine');
-  const knownEvents = bulletLines(events) || (english ? '- none' : '- keine');
+  const knownEvents = eventLines(events) || (english ? '- none' : '- keine');
+  const details = personDetailLines(birthDate, children, english, relationship).join('\n');
   if (english) {
     const language = languageName(replyLanguage, 'en');
     return [
       `Today's date: ${todayLabel(true)}.`,
+      details,
       'You read a chat and add to the other person’s profile.',
       `Write every new fact and event in ${language}.`,
       'Reply only with JSON in this form:',
-      '{"facts":["lasting info"],"events":["time-related appointment or plan"]}',
+      '{"facts":["lasting info"],"events":[{"date":"TT.MM.JJJJ","isoDate":"YYYY-MM-DD","text":"appointment or plan"}]}',
       'facts are lasting information about the person, for example preferences, triggers, boundaries, habits or important life circumstances.',
-      'events are time-related appointments, plans and events. Include the date or weekday when the chat mentions it.',
+      'events are time-related appointments, plans and events. For every event always include the exact date as date in TT.MM.JJJJ and isoDate in YYYY-MM-DD. Read the weekday and date from the calendar overview. Do not estimate them.',
       'Include only information that actually appears in the chat.',
       'Do not create duplicates and do not merely rephrase existing entries. Do not delete existing entries.',
       'If nothing new is recognizable, return empty lists.',
@@ -658,11 +939,12 @@ function memoryPrompt(facts: ProfileEntry[], events: ProfileEntry[], replyLangua
   }
   return [
     `Heutiges Datum: ${todayLabel(false)}.`,
+    details,
     'Du liest einen Chat und ergänzt den Steckbrief der anderen Person.',
     'Antworte ausschließlich mit JSON in dieser Form:',
-    '{"facts":["dauerhafte Info"],"events":["zeitbezogener Termin oder Plan"]}',
+    '{"facts":["dauerhafte Info"],"events":[{"date":"TT.MM.JJJJ","isoDate":"YYYY-MM-DD","text":"Termin oder Plan"}]}',
     'facts sind dauerhafte Infos zur Person, zum Beispiel Vorlieben, Trigger, Grenzen, Gewohnheiten oder wichtige Lebensumstände.',
-    'events sind zeitbezogene Termine, Pläne und Ereignisse. Nenne Datum oder Wochentag, wenn sie im Chat stehen.',
+    'events sind zeitbezogene Termine, Pläne und Ereignisse. Liefere bei jedem Termin immer das exakte Datum als date im Format TT.MM.JJJJ und als isoDate im Format YYYY-MM-DD. Lies Wochentag und Datum aus der Kalender-Übersicht ab und schätze sie nicht.',
     'Übernimm nur Infos, die im Chat tatsächlich vorkommen.',
     'Lege nichts doppelt an und formuliere bestehende Einträge nicht nur um. Lösche keine bestehenden Einträge.',
     'Wenn nichts Neues erkennbar ist, liefere leere Listen.',
@@ -678,14 +960,29 @@ async function requestMemories(options: {
   messages: ChatMessage[];
   facts: ProfileEntry[];
   events: ProfileEntry[];
+  birthDate?: string;
+  children?: ChildEntry[];
+  relationship?: RelationshipId;
   replyLanguage?: SpeechLanguageId;
-}): Promise<{ facts: string[]; events: string[] }> {
+  partnerName?: string;
+}): Promise<{ facts: string[]; events: EventDraft[] }> {
   const text = await completeChat({
     provider: options.provider,
     apiKey: options.apiKey,
     vision: false,
+    partnerName: options.partnerName,
     messages: [
-      { role: 'system', content: memoryPrompt(options.facts, options.events, options.replyLanguage ?? 'de') },
+      {
+        role: 'system',
+        content: memoryPrompt(
+          options.facts,
+          options.events,
+          options.replyLanguage ?? 'de',
+          options.birthDate ?? '',
+          options.children ?? [],
+          options.relationship ?? 'unspecified',
+        ),
+      },
       { role: 'user', content: historyAsText(options.messages) || (options.replyLanguage && options.replyLanguage !== 'de' ? 'No text history.' : 'Kein Textverlauf.') },
     ],
   });
@@ -698,39 +995,66 @@ export async function summarizeWhatsAppExport(options: {
   personName: string;
   history: string;
   shorterHistory: string;
-}): Promise<{ summary: string; facts: string[]; events: string[] }> {
+  birthDate?: string;
+  children?: ChildEntry[];
+  facts?: ProfileEntry[];
+  events?: ProfileEntry[];
+  relationship?: RelationshipId;
+}): Promise<{ summary: string; facts: string[]; events: EventDraft[] }> {
   try {
-    return await requestWhatsAppImport(options.provider, options.apiKey, options.personName, options.history);
+    return await requestWhatsAppImport(options);
   } catch (caught) {
     if (!isContextLimitError(caught) || options.shorterHistory === options.history) throw caught;
-    return requestWhatsAppImport(options.provider, options.apiKey, options.personName, options.shorterHistory);
+    return requestWhatsAppImport({ ...options, history: options.shorterHistory });
   }
 }
 
-async function requestWhatsAppImport(
-  provider: ProviderId,
-  apiKey: string,
-  personName: string,
-  history: string,
-): Promise<{ summary: string; facts: string[]; events: string[] }> {
+async function requestWhatsAppImport(options: {
+  provider: ProviderId;
+  apiKey: string;
+  personName: string;
+  history: string;
+  birthDate?: string;
+  children?: ChildEntry[];
+  facts?: ProfileEntry[];
+  events?: ProfileEntry[];
+  relationship?: RelationshipId;
+}): Promise<{ summary: string; facts: string[]; events: EventDraft[] }> {
+  const { provider, apiKey, personName, history } = options;
   const english = activeLocale() !== 'de';
   const name = personName.trim() || (english ? 'the other person' : 'die andere Person');
+  const details = personDetailLines(
+    options.birthDate ?? '',
+    options.children ?? [],
+    english,
+    options.relationship ?? 'unspecified',
+  ).join('\n');
+  const knownFacts = bulletLines(options.facts ?? []) || (english ? '- none' : '- keine');
+  const knownEvents = eventLines(options.events ?? []) || (english ? '- none' : '- keine');
   const instruction = english
     ? [
         `You read a WhatsApp export with ${name}.`,
+        details,
+        `Facts already saved:\n${knownFacts}`,
+        `Appointments already saved:\n${knownEvents}`,
         'Reply only with JSON in this form:',
-        '{"summary":"current situation","facts":["lasting info"],"events":["appointment or plan"]}',
+        '{"summary":"current situation","facts":["lasting info"],"events":[{"date":"TT.MM.JJJJ","isoDate":"YYYY-MM-DD","text":"appointment or plan"}]}',
         'summary describes the current situation, the topics and the mood in a few precise sentences. Write it in English.',
         'facts are lasting information about this person. events are time-related appointments, plans and events.',
+        'For every event always include the exact date as date in TT.MM.JJJJ and isoDate in YYYY-MM-DD. Read the weekday and date from the calendar overview. Do not estimate them.',
         'Use only information that actually appears in the export. Do not invent messages, facts or plans.',
         'No markdown and no explanation.',
       ].join('\n')
     : [
         `Du liest einen WhatsApp-Export mit ${name}.`,
+        details,
+        `Bereits gespeicherte Fakten:\n${knownFacts}`,
+        `Bereits gespeicherte Termine:\n${knownEvents}`,
         'Antworte ausschließlich mit JSON in dieser Form:',
-        '{"summary":"aktuelle Lage","facts":["dauerhafte Info"],"events":["Termin oder Plan"]}',
+        '{"summary":"aktuelle Lage","facts":["dauerhafte Info"],"events":[{"date":"TT.MM.JJJJ","isoDate":"YYYY-MM-DD","text":"Termin oder Plan"}]}',
         'summary beschreibt in wenigen präzisen Sätzen die aktuelle Gesprächslage, die Themen und die Stimmung. Schreibe sie auf Deutsch.',
         'facts sind dauerhafte Infos zu dieser Person. events sind zeitbezogene Termine, Pläne und Ereignisse.',
+        'Liefere bei jedem Termin immer das exakte Datum als date im Format TT.MM.JJJJ und als isoDate im Format YYYY-MM-DD. Lies Wochentag und Datum aus der Kalender-Übersicht ab und schätze sie nicht.',
         'Übernimm nur Infos, die im Export tatsächlich vorkommen. Erfinde keine Nachrichten, Fakten oder Pläne.',
         'Kein Markdown und kein Erklärungstext.',
       ].join('\n');
@@ -738,6 +1062,7 @@ async function requestWhatsAppImport(
     provider,
     apiKey,
     vision: false,
+    partnerName: personName,
     messages: [
       { role: 'system', content: instruction },
       { role: 'user', content: history || (english ? 'No messages.' : 'Keine Nachrichten.') },
@@ -746,7 +1071,7 @@ async function requestWhatsAppImport(
   return parseImportPayload(text);
 }
 
-function parseImportPayload(raw: string): { summary: string; facts: string[]; events: string[] } {
+function parseImportPayload(raw: string): { summary: string; facts: string[]; events: EventDraft[] } {
   const cleaned = raw.replace(/```json|```/gi, '').trim();
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
@@ -762,7 +1087,7 @@ function parseImportPayload(raw: string): { summary: string; facts: string[]; ev
     return {
       summary,
       facts: cleanMemoryItems(parsed.facts),
-      events: cleanMemoryItems(parsed.events),
+      events: cleanEventItems(parsed.events),
     };
   } catch (caught) {
     if (caught instanceof Error && caught.message === tf('import.failed')) throw caught;
@@ -776,8 +1101,12 @@ export async function extractProfileMemories(options: {
   messages: ChatMessage[];
   facts: ProfileEntry[];
   events: ProfileEntry[];
+  birthDate?: string;
+  children?: ChildEntry[];
+  relationship?: RelationshipId;
   replyLanguage?: SpeechLanguageId;
-}): Promise<{ facts: string[]; events: string[] }> {
+  partnerName?: string;
+}): Promise<{ facts: string[]; events: EventDraft[] }> {
   const meaningful = options.messages.filter((message) => message.role !== 'note');
   if (!meaningful.some((message) => message.text.trim() || message.imageDescription)) {
     return { facts: [], events: [] };
@@ -789,13 +1118,13 @@ export async function extractProfileMemories(options: {
   }
 
   const facts: string[] = [];
-  const events: string[] = [];
+  const events: EventDraft[] = [];
   for (let index = 0; index < meaningful.length; index += 15) {
     const found = await requestMemories({
       ...options,
       messages: meaningful.slice(index, index + 15),
       facts: mergeEntries(options.facts, facts),
-      events: mergeEntries(options.events, events),
+      events: mergeEvents(options.events, events),
     });
     facts.push(...found.facts);
     events.push(...found.events);

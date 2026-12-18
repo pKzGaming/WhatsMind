@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const THEME_KEY = 'whatsmind_theme';
 const LOCK_KEY = 'whatsmind_app_lock';
 const LANGUAGE_KEY = 'whatsmind_app_language';
+const LAST_BACKUP_KEY = 'whatsmind_last_backup';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type AppLanguagePreference = 'system' | 'de' | 'en';
@@ -33,4 +34,17 @@ export async function loadAppLanguage(): Promise<AppLanguagePreference> {
 
 export async function saveAppLanguage(preference: AppLanguagePreference): Promise<void> {
   await AsyncStorage.setItem(LANGUAGE_KEY, preference);
+}
+
+export async function loadLastBackupDate(): Promise<string> {
+  const value = await AsyncStorage.getItem(LAST_BACKUP_KEY);
+  return value && /^\d{2}\.\d{2}\.\d{4}$/.test(value) ? value : '';
+}
+
+export async function saveLastBackupDate(date = new Date()): Promise<string> {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const stamp = `${day}.${month}.${date.getFullYear()}`;
+  await AsyncStorage.setItem(LAST_BACKUP_KEY, stamp);
+  return stamp;
 }

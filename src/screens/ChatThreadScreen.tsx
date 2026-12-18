@@ -29,7 +29,8 @@ import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AUDIO_DOCUMENT_TYPES, discardCachedAudio, toUploadPart } from '../audio';
-import { buildChatRequest, completeChat, extractProfileMemories, mergeEntries, summarizeConversation, summarizeWhatsAppExport } from '../chatApi';
+import { buildChatRequest, completeChat, extractProfileMemories, mergeEntries, mergeEvents, summarizeConversation, summarizeWhatsAppExport } from '../chatApi';
+import { visibleChatReply } from '../chatCheck';
 import { Avatar } from '../components/Avatar';
 import { AvatarPreview } from '../components/AvatarPreview';
 import { ChatFormDialog } from '../components/ChatDialogs';
@@ -55,6 +56,7 @@ import {
   applyAudioTranscripts,
   contextWithSummary,
   discardExportFiles,
+  discardImportFolder,
   formatVisibleHistory,
   historyForModel,
   isWhatsAppExport,
@@ -64,7 +66,9 @@ import {
   type AvatarChoice,
   type BackgroundId,
   type ChatMessage,
+  messageImagePaths,
   type ChatRecord,
+  type ChildEntry,
   type LocalAudio,
   type ProfileEntry,
   type ProviderId,
@@ -74,7 +78,7 @@ import {
 type Props = {
   chatId: string;
   draftText?: string;
-  draftImage?: string | null;
+  draftImages?: string[] | null;
   draftAudio?: LocalAudio[] | null;
   importSource?: { uri: string; name: string } | null;
   onBack: () => void;
@@ -117,7 +121,7 @@ type Fallback =
 export function ChatThreadScreen({
   chatId,
   draftText,
-  draftImage,
+  draftImages,
   draftAudio,
   importSource,
   onBack,
@@ -136,7 +140,7 @@ export function ChatThreadScreen({
   const blink = useRef(new Animated.Value(1)).current;
   const [chat, setChat] = useState<ChatRecord | null>(null);
   const [draft, setDraft] = useState(draftText ?? '');
-  const [attachment, setAttachment] = useState<string | null>(draftImage ?? null);
+  const [attachments, setAttachments] = useState<string[]>(draftImages ?? []);
   const [audioFiles, setAudioFiles] = useState<LocalAudio[]>(draftAudio ?? []);
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -154,12 +158,12 @@ export function ChatThreadScreen({
   const [notice, setNotice] = useState<string | null>(null);
   const [fallback, setFallback] = useState<Fallback | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
-  const attachmentRef = useRef<string | null>(attachment);
+  const attachmentRef = useRef<string[]>(attachments);
   const keptImages = useRef(new Set<string>());
   const recordingRef = useRef(false);
   const onMissingRef = useRef(onMissing);
   const importStarted = useRef(false);
-  attachmentRef.current = attachment;
+  attachmentRef.current = attachments;
   recordingRef.current = recording;
   onMissingRef.current = onMissing;
 
@@ -206,8 +210,9 @@ export function ChatThreadScreen({
 
   useEffect(() => {
     return () => {
-      const pending = attachmentRef.current;
-      if (pending && !keptImages.current.has(pending)) void deleteStoredImage(pending);
+      for (const pending of attachmentRef.current) {
+        if (!keptImages.current.has(pending)) void deleteStoredImage(pending);
+      }
       if (recordingRef.current) void recorder.stop();
     };
   }, [recorder]);
@@ -282,6 +287,11 @@ export function ChatThreadScreen({
           personName: current.name,
           history: historyForModel(messages),
           shorterHistory: historyForModel(messages, 60),
+          birthDate: current.birthDate,
+          children: current.children,
+          facts: current.facts,
+          events: current.events,
+          relationship: current.relationship,
         });
       } catch (caught) {
         if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
@@ -291,6 +301,11 @@ export function ChatThreadScreen({
             personName: current.name,
             history: historyForModel(messages),
             shorterHistory: historyForModel(messages, 60),
+            birthDate: current.birthDate,
+            children: current.children,
+            facts: current.facts,
+            events: current.events,
+            relationship: current.relationship,
           });
         } else {
           throw caught;
@@ -301,7 +316,7 @@ export function ChatThreadScreen({
         ...current,
         context: contextWithSummary(current.context, prepared.summary, english),
         facts: mergeEntries(current.facts, prepared.facts),
-        events: mergeEntries(current.events, prepared.events),
+        events: mergeEvents(current.events, prepared.events),
         messages: [
           ...current.messages,
           {
@@ -325,8 +340,10 @@ export function ChatThreadScreen({
       setChat(next);
       await saveChat(next);
       await discardExportFiles([source.uri, ...extracted]);
+      await discardImportFolder();
     } catch (caught) {
       await discardExportFiles(extracted);
+      await discardImportFolder();
       if (provider === 'groq' && caught instanceof ProviderRequestError && settings.openaiApiKey.trim()) {
         setFallback({ kind: 'import', detail: caught.message });
         importStarted.current = false;
@@ -363,8 +380,8 @@ export function ChatThreadScreen({
   async function send(provider: ProviderId) {
     if (!chat || sending) return;
     const note = draft.trim();
-    const imageName = attachment;
-    if (!note && !imageName && audioFiles.length === 0) return;
+    const imageNames = attachments;
+    if (!note && imageNames.length === 0 && audioFiles.length === 0) return;
     setSending(true);
     setError(null);
     try {
@@ -395,34 +412,45 @@ export function ChatThreadScreen({
         }
         spoken = parts.join('\n\n');
       }
-      const text = note && spoken ? `${note}\n\n${spoken}` : note || spoken;
-      const imageBase64 = imageName ? await readImageBase64(imageName) : null;
-      const reply = await completeChat({
+      const spokenBlock = spoken
+        ? locale === 'de'
+          ? `Transkribierte Sprachmemos:\n${spoken}`
+          : `Transcribed voice memos:\n${spoken}`
+        : '';
+      const text = [note, spokenBlock].filter(Boolean).join('\n\n');
+      const imageBase64s = await Promise.all(imageNames.map((name) => readImageBase64(name)));
+      const reply = visibleChatReply(await completeChat({
         provider,
         apiKey: apiKeyFor(provider),
-        vision: Boolean(imageBase64),
+        vision: imageBase64s.length > 0,
+        maxTokens: 1500,
+        partnerName: chat.name,
         messages: buildChatRequest({
           context: chat.context,
           relationship: chat.relationship,
           backgrounds: chat.backgrounds,
           facts: chat.facts,
           events: chat.events,
+          birthDate: chat.birthDate,
+          children: chat.children,
           history: chat.messages,
           text,
-          imageBase64,
+          imageBase64s,
+          includesVoiceMemos: Boolean(spoken),
           writingStyle: settings.writingStyle,
           useOwnStyle: myStyle,
           replyLanguage: aiReplyLanguage(languages.output, locale),
         }),
-      });
+      }));
       const now = Date.now();
       const userMessage: ChatMessage = {
         id: createId(),
         role: 'user',
         text,
         createdAt: now,
-        imagePath: imageName,
-        imageDescription: imageName ? reply : null,
+        imagePath: imageNames[0] ?? null,
+        imagePaths: imageNames,
+        imageDescription: imageNames.length ? reply : null,
       };
       const assistant: ChatMessage = {
         id: createId(),
@@ -433,11 +461,11 @@ export function ChatThreadScreen({
         imageDescription: null,
       };
       const next: ChatRecord = { ...chat, messages: [...chat.messages, userMessage, assistant] };
-      if (imageName) keptImages.current.add(imageName);
+      for (const imageName of imageNames) keptImages.current.add(imageName);
       const sentAudio = audioFiles;
       setChat(next);
       setDraft('');
-      setAttachment(null);
+      setAttachments([]);
       setAudioFiles([]);
       void discardCachedAudio(sentAudio);
       await saveChat(next);
@@ -489,22 +517,28 @@ export function ChatThreadScreen({
 
   async function pickImage() {
     try {
+      const remaining = Math.max(0, 3 - attachments.length);
+      if (!remaining) return;
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         quality: 1,
+        allowsMultipleSelection: true,
+        selectionLimit: remaining,
       });
-      if (picked.canceled || !picked.assets[0]) return;
-      const name = await storeCompressedImage(picked.assets[0].uri);
-      if (attachment && !keptImages.current.has(attachment)) await deleteStoredImage(attachment);
-      setAttachment(name);
+      if (picked.canceled || !picked.assets.length) return;
+      const names: string[] = [];
+      for (const asset of picked.assets.slice(0, remaining)) {
+        names.push(await storeCompressedImage(asset.uri));
+      }
+      setAttachments((current) => [...current, ...names].slice(0, 3));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t('thread.imagePickFailed'));
     }
   }
 
-  function removeAttachment() {
-    if (attachment && !keptImages.current.has(attachment)) void deleteStoredImage(attachment);
-    setAttachment(null);
+  function removeAttachment(name: string) {
+    if (!keptImages.current.has(name)) void deleteStoredImage(name);
+    setAttachments((current) => current.filter((item) => item !== name));
   }
 
   async function toggleMic(provider: ProviderId = settings.provider) {
@@ -614,9 +648,12 @@ export function ChatThreadScreen({
         backgrounds: working.backgrounds,
         facts: working.facts,
         events: working.events,
+        birthDate: working.birthDate,
+        children: working.children,
         messages: working.messages,
         provider,
         apiKey: apiKeyFor(provider),
+        partnerName: working.name,
         replyLanguage: aiReplyLanguage(
           resolveChatLanguages(working.memoAudioLanguage, working.memoOutputLanguage, settings.audioLanguage, locale).output,
           locale,
@@ -678,18 +715,25 @@ export function ChatThreadScreen({
       messages: current.messages,
       facts: current.facts,
       events: current.events,
+      birthDate: current.birthDate,
+      children: current.children,
+      relationship: current.relationship,
+      partnerName: current.name,
       replyLanguage: aiReplyLanguage(
         resolveChatLanguages(current.memoAudioLanguage, current.memoOutputLanguage, settings.audioLanguage, locale).output,
         locale,
       ),
     });
     const facts = mergeEntries(current.facts, found.facts);
-    const events = mergeEntries(current.events, found.events);
+    const events = mergeEvents(current.events, found.events);
     const unchanged =
       facts.length === current.facts.length &&
       events.length === current.events.length &&
       facts.every((entry, index) => entry.text === current.facts[index]?.text) &&
-      events.every((entry, index) => entry.text === current.events[index]?.text);
+      events.every(
+        (entry, index) =>
+          entry.text === current.events[index]?.text && entry.isoDate === current.events[index]?.isoDate,
+      );
     return unchanged ? current : { ...current, facts, events };
   }
 
@@ -751,6 +795,8 @@ export function ChatThreadScreen({
     avatar: AvatarChoice,
     memoAudioLanguage: ChatAudioLanguage,
     memoOutputLanguage: ChatOutputLanguage,
+    birthDate: string,
+    children: ChildEntry[],
   ) {
     if (!chat) return;
     try {
@@ -765,6 +811,8 @@ export function ChatThreadScreen({
         avatarPath,
         memoAudioLanguage,
         memoOutputLanguage,
+        birthDate,
+        children,
       };
       setChat(next);
       setEditing(false);
@@ -803,20 +851,24 @@ export function ChatThreadScreen({
     setSending(true);
     setError(null);
     try {
-      const imageBase64 = user.imagePath ? await readImageBase64(user.imagePath) : null;
-      const reply = await completeChat({
+      const imageBase64s = await Promise.all(messageImagePaths(user).map((name) => readImageBase64(name)));
+      const reply = visibleChatReply(await completeChat({
         provider,
         apiKey: apiKeyFor(provider),
-        vision: Boolean(imageBase64),
+        vision: imageBase64s.length > 0,
+        maxTokens: 1500,
+        partnerName: chat.name,
         messages: buildChatRequest({
           context: chat.context,
           relationship: chat.relationship,
           backgrounds: chat.backgrounds,
           facts: chat.facts,
           events: chat.events,
+          birthDate: chat.birthDate,
+          children: chat.children,
           history: chat.messages.slice(0, userIndex),
           text: user.text,
-          imageBase64,
+          imageBase64s,
           writingStyle: settings.writingStyle,
           useOwnStyle: myStyle,
           replyLanguage: aiReplyLanguage(
@@ -824,12 +876,12 @@ export function ChatThreadScreen({
             locale,
           ),
         }),
-      });
+      }));
       const next: ChatRecord = {
         ...chat,
         messages: chat.messages.map((item) => {
           if (item.id === user.id) {
-            return { ...item, imageDescription: item.imagePath ? reply : item.imageDescription };
+            return { ...item, imageDescription: messageImagePaths(item).length ? reply : item.imageDescription };
           }
           if (item.id === message.id) return { ...item, text: reply };
           return item;
@@ -872,9 +924,8 @@ export function ChatThreadScreen({
     );
   }
 
-  const preview = imageUri(attachment);
   const busy = sending || transcribing || compressing || recording || remembering || importing;
-  const canSend = Boolean(draft.trim() || attachment || audioFiles.length) && !busy;
+  const canSend = Boolean(draft.trim() || attachments.length || audioFiles.length) && !busy;
   const longChat = chat.messages.filter((message) => message.role !== 'note').length > 25;
 
   return (
@@ -895,7 +946,7 @@ export function ChatThreadScreen({
             }
             hitSlop={6}
           >
-            <Avatar name={chat.name} imagePath={chat.avatarPath} size={34} />
+            <Avatar name={chat.name} imagePath={chat.avatarPath} size={38} />
           </Pressable>
           <Text style={styles.title} numberOfLines={1}>
             {chat.name}
@@ -940,13 +991,24 @@ export function ChatThreadScreen({
           {error ? <Text style={styles.error}>{error}</Text> : null}
         </ScrollView>
 
-        {preview ? (
-          <View style={styles.previewWrap}>
-            <Image source={{ uri: preview }} style={styles.preview} />
-            <Pressable style={styles.remove} onPress={removeAttachment} accessibilityLabel={t('thread.removeImage')}>
-              <Text style={styles.removeText}>X</Text>
-            </Pressable>
-          </View>
+        {attachments.length ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.previewRow}>
+            {attachments.map((name) => {
+              const uri = imageUri(name);
+              return (
+                <View key={name} style={styles.previewWrap}>
+                  {uri ? <Image source={{ uri }} style={styles.preview} /> : null}
+                  <Pressable
+                    style={styles.remove}
+                    onPress={() => removeAttachment(name)}
+                    accessibilityLabel={t('thread.removeImage')}
+                  >
+                    <Text style={styles.removeText}>X</Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </ScrollView>
         ) : null}
         {transcribing || (sending && audioFiles.length > 0) ? (
           <Text style={styles.recording}>{t('thread.transcribing')}</Text>
@@ -1110,13 +1172,15 @@ export function ChatThreadScreen({
         initialBackgrounds={chat.backgrounds}
         initialFacts={chat.facts}
         initialEvents={chat.events}
+        initialBirthDate={chat.birthDate}
+        initialChildren={chat.children}
         initialAvatar={chat.avatarPath}
         initialMemoAudio={chat.memoAudioLanguage}
         initialMemoOutput={chat.memoOutputLanguage}
         nameEditable={false}
         confirmLabel={t('common.save')}
         onCancel={() => setEditing(false)}
-        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput) =>
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput, birthDate, children) =>
           void saveContext(
             name,
             context,
@@ -1127,6 +1191,8 @@ export function ChatThreadScreen({
             avatar,
             memoAudio,
             memoOutput,
+            birthDate,
+            children,
           )
         }
       />
@@ -1238,7 +1304,8 @@ function makeStyles(colors: Palette) {
   status: { color: colors.muted, marginTop: spacing.sm },
   notice: { color: colors.muted, marginTop: spacing.sm, lineHeight: 20 },
   error: { color: colors.danger, marginTop: spacing.sm, lineHeight: 20 },
-  previewWrap: { marginHorizontal: spacing.lg, marginBottom: spacing.sm, width: 92 },
+  previewRow: { paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, gap: spacing.sm },
+  previewWrap: { width: 92 },
   preview: { width: 92, height: 72, borderRadius: 12, backgroundColor: colors.line },
   remove: {
     position: 'absolute',

@@ -19,6 +19,7 @@ import {
   type AvatarChoice,
   type BackgroundId,
   type ChatRecord,
+  type ChildEntry,
   type ProfileEntry,
   type RelationshipId,
 } from '../types';
@@ -70,6 +71,8 @@ export function ChatListScreen({ onOpenChat }: Props) {
     avatar: AvatarChoice,
     memoAudioLanguage: ChatAudioLanguage,
     memoOutputLanguage: ChatOutputLanguage,
+    birthDate: string,
+    children: ChildEntry[],
   ) {
     if (!editing) return;
     setBusy(true);
@@ -86,6 +89,8 @@ export function ChatListScreen({ onOpenChat }: Props) {
         avatarPath,
         memoAudioLanguage,
         memoOutputLanguage,
+        birthDate,
+        children,
       });
       setEditing(null);
     } catch {
@@ -105,6 +110,8 @@ export function ChatListScreen({ onOpenChat }: Props) {
     avatar: AvatarChoice,
     memoAudioLanguage: ChatAudioLanguage,
     memoOutputLanguage: ChatOutputLanguage,
+    birthDate: string,
+    children: ChildEntry[],
   ) {
     setBusy(true);
     setError(null);
@@ -119,6 +126,8 @@ export function ChatListScreen({ onOpenChat }: Props) {
         avatar,
         memoAudioLanguage,
         memoOutputLanguage,
+        birthDate,
+        children,
       );
       setCreating(false);
       onOpenChat(record.id);
@@ -171,7 +180,7 @@ export function ChatListScreen({ onOpenChat }: Props) {
                   chat.avatarPath ? t('chat.avatar', { name: chat.name }) : t('chat.avatarEdit', { name: chat.name })
                 }
               >
-                <Avatar name={chat.name} imagePath={chat.avatarPath} size={52} />
+                <Avatar name={chat.name} imagePath={chat.avatarPath} size={54} />
               </Pressable>
               <View style={styles.rowText}>
                 <Text style={styles.name}>{chat.name}</Text>
@@ -256,8 +265,8 @@ export function ChatListScreen({ onOpenChat }: Props) {
         title={t('form.newTitle')}
         confirmLabel={t('form.create')}
         onCancel={() => setCreating(false)}
-        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput) =>
-          void onCreate(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput)
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput, birthDate, children) =>
+          void onCreate(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput, birthDate, children)
         }
       />
       <ChatFormDialog
@@ -269,13 +278,15 @@ export function ChatListScreen({ onOpenChat }: Props) {
         initialBackgrounds={editing?.backgrounds}
         initialFacts={editing?.facts}
         initialEvents={editing?.events}
+        initialBirthDate={editing?.birthDate}
+        initialChildren={editing?.children}
         initialAvatar={editing?.avatarPath}
         initialMemoAudio={editing?.memoAudioLanguage}
         initialMemoOutput={editing?.memoOutputLanguage}
         nameEditable={false}
         confirmLabel={t('common.save')}
         onCancel={() => setEditing(null)}
-        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput) =>
+        onSubmit={(name, context, relationship, backgrounds, facts, events, avatar, memoAudio, memoOutput, birthDate, children) =>
           void saveContext(
             name,
             context,
@@ -286,6 +297,8 @@ export function ChatListScreen({ onOpenChat }: Props) {
             avatar,
             memoAudio,
             memoOutput,
+            birthDate,
+            children,
           )
         }
       />

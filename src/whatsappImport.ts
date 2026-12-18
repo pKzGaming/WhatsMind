@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
-import JSZip from 'jszip';
+import { unzip } from 'react-native-zip-archive';
 
 import { extensionOf } from './audio';
 import { tf } from './i18n';
@@ -120,7 +120,13 @@ export function contextWithSummary(context: string, summary: string, english: bo
   return base ? `${base}\n\n${block}` : block;
 }
 
+export async function assertSharedFile(uri: string): Promise<void> {
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists) throw new Error(tf('import.missing'));
+}
+
 export async function copyExportToCache(uri: string, name: string): Promise<string> {
+  await assertSharedFile(uri);
   const cache = FileSystem.cacheDirectory;
   if (!cache) throw new Error(tf('import.failed'));
   const ext = extensionOf(name) || '.txt';
@@ -130,11 +136,18 @@ export async function copyExportToCache(uri: string, name: string): Promise<stri
 }
 
 export async function readWhatsAppExport(uri: string, name: string): Promise<WhatsAppExport> {
+  await assertSharedFile(uri);
   if (extensionOf(name) === '.zip' || uri.toLowerCase().includes('.zip')) {
     return readZipExport(uri);
   }
   const text = await FileSystem.readAsStringAsync(uri);
   return { messages: parseWhatsAppChat(text), audios: [] };
+}
+
+export async function discardImportFolder(): Promise<void> {
+  const cache = FileSystem.cacheDirectory;
+  if (!cache) return;
+  await FileSystem.deleteAsync(`${cache}wa_import`, { idempotent: true }).catch(() => undefined);
 }
 
 export async function discardExportFiles(uris: string[]): Promise<void> {
@@ -175,53 +188,62 @@ function mimeForAudio(name: string): string {
   return 'audio/ogg';
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x2000;
-  for (let index = 0; index < bytes.length; index += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+function nativePath(uri: string): string {
+  const decoded = decodeURI(uri);
+  return decoded.startsWith('file://') ? decoded.slice('file://'.length) : decoded;
+}
+
+function fileUri(path: string): string {
+  return path.startsWith('file://') ? path : `file://${path}`;
+}
+
+async function listFiles(dir: string): Promise<string[]> {
+  const names = await FileSystem.readDirectoryAsync(dir);
+  const files: string[] = [];
+  for (const name of names) {
+    const path = `${dir.replace(/\/$/, '')}/${name}`;
+    const info = await FileSystem.getInfoAsync(path);
+    if (!info.exists) continue;
+    if (info.isDirectory) files.push(...(await listFiles(path)));
+    else files.push(path);
   }
-  return btoa(binary);
+  return files;
 }
 
 async function readZipExport(uri: string): Promise<WhatsAppExport> {
-  const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
-  const zip = await JSZip.loadAsync(base64, { base64: true });
-  const texts: JSZip.JSZipObject[] = [];
-  const audios: JSZip.JSZipObject[] = [];
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir) continue;
-    const ext = extensionOf(baseName(entry.name));
-    if (SKIPPED_MEDIA.has(ext)) continue;
-    if (ext === '.txt') texts.push(entry);
-    else if (AUDIO_EXTENSIONS.has(ext)) audios.push(entry);
-  }
-  if (!texts.length) throw new Error(tf('import.noTxt'));
-  texts.sort((left, right) => uncompressed(right) - uncompressed(left));
-  const chatText = await texts[0].async('string');
-  const newest = [...audios].sort((left, right) => audioRank(left.name).localeCompare(audioRank(right.name))).slice(-3);
+  await assertSharedFile(uri);
   const cache = FileSystem.cacheDirectory;
-  const extracted: ExportAudio[] = [];
-  if (cache) {
-    for (const entry of newest) {
-      const bytes = await entry.async('uint8array');
-      if (bytes.byteLength > 25 * 1024 * 1024) continue;
-      const ext = extensionOf(baseName(entry.name)) === '.opus' ? '.ogg' : extensionOf(baseName(entry.name)) || '.ogg';
-      const target = `${cache}whatsmind-wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-      await FileSystem.writeAsStringAsync(target, uint8ToBase64(bytes), {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      extracted.push({
-        name: baseName(entry.name),
-        uri: target,
-        mimeType: mimeForAudio(entry.name),
-      });
+  if (!cache) throw new Error(tf('import.failed'));
+  const folder = `${cache}wa_import`;
+  await FileSystem.deleteAsync(folder, { idempotent: true }).catch(() => undefined);
+  await FileSystem.makeDirectoryAsync(folder, { intermediates: true });
+  await unzip(nativePath(uri), nativePath(folder));
+  const files = await listFiles(folder);
+  const texts: { uri: string; size: number }[] = [];
+  const audios: { uri: string; name: string }[] = [];
+  for (const path of files) {
+    const name = baseName(path);
+    const ext = extensionOf(name);
+    if (SKIPPED_MEDIA.has(ext)) continue;
+    if (ext === '.txt') {
+      const info = await FileSystem.getInfoAsync(path);
+      texts.push({ uri: path, size: info.exists && 'size' in info ? info.size : 0 });
+    } else if (AUDIO_EXTENSIONS.has(ext)) {
+      const info = await FileSystem.getInfoAsync(path);
+      if (info.exists && info.size > 25 * 1024 * 1024) continue;
+      audios.push({ uri: path, name });
     }
   }
-  return { messages: parseWhatsAppChat(chatText), audios: extracted };
-}
-
-function uncompressed(file: JSZip.JSZipObject): number {
-  const data = (file as { _data?: { uncompressedSize?: number } })._data;
-  return data?.uncompressedSize ?? 0;
+  if (!texts.length) throw new Error(tf('import.noTxt'));
+  texts.sort((left, right) => right.size - left.size);
+  const chatText = await FileSystem.readAsStringAsync(texts[0].uri);
+  const newest = [...audios].sort((left, right) => audioRank(left.name).localeCompare(audioRank(right.name))).slice(-3);
+  return {
+    messages: parseWhatsAppChat(chatText),
+    audios: newest.map((file) => ({
+      name: file.name,
+      uri: fileUri(file.uri),
+      mimeType: mimeForAudio(file.name),
+    })),
+  };
 }
