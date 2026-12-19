@@ -45,7 +45,7 @@ const VISION_MODELS = {
 const GROQ_FALLBACK_MODEL = 'llama-3.3-70b-versatile';
 const GROQ_HISTORY_LIMIT = 12;
 const OLDER_IMAGE = '[Älteres Bild]';
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 type TextPart = { type: 'text'; text: string };
 type ImagePart = { type: 'image_url'; image_url: { url: string } };
