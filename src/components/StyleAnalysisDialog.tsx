@@ -14,6 +14,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { completeChat } from '../chatApi';
 import { languageName, useI18n } from '../i18n';
 import { isContextLimitError, ProviderRequestError } from '../providerError';
+import { apiKeyForProvider } from '../providers';
 import { useSettings } from '../SettingsContext';
 import { compressedImageBase64 } from '../storage';
 import { spacing, useColors, type Palette } from '../theme';
@@ -60,12 +61,10 @@ export function StyleAnalysisDialog({ visible, onClose, onApply }: Props) {
       setError(t('style.needSample'));
       return;
     }
-    const apiKey = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
+    const apiKey = apiKeyForProvider(settings, provider);
     if (!apiKey) {
       setError(
-        provider === 'groq'
-          ? t('style.needGroq')
-          : t('style.needOpenai'),
+        provider === 'gemini' ? t('style.needGemini') : provider === 'groq' ? t('style.needGroq') : t('style.needOpenai'),
       );
       return;
     }

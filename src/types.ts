@@ -2,11 +2,12 @@ import { eventDates, normalizeBirthDate, stripLeadingDate } from './dates';
 import { everyLocale, tf, type MessageKey } from './i18n';
 import type { AudioLanguageSetting, ChatAudioLanguage, ChatOutputLanguage, OutputLanguageSetting } from './languages';
 
-export type ProviderId = 'groq' | 'openai';
+export type ProviderId = 'gemini' | 'groq' | 'openai';
 
 export type AppSettings = {
   groqApiKey: string;
   openaiApiKey: string;
+  geminiApiKey: string;
   provider: ProviderId;
   writingStyle: string;
   profileName: string;

@@ -21,6 +21,11 @@ type BackupBundle = {
   backups: ChatBackup[];
   images: Record<string, string>;
   profile?: BackupProfile;
+  keys?: {
+    groqApiKey?: string;
+    openaiApiKey?: string;
+    geminiApiKey?: string;
+  };
 };
 
 function rootDir(): Directory {
@@ -94,6 +99,11 @@ export async function exportBackup(): Promise<void> {
       profileName: settings.profileName,
       whatsappName: settings.whatsappName,
       profileBirthDate: settings.profileBirthDate,
+    },
+    keys: {
+      groqApiKey: settings.groqApiKey,
+      openaiApiKey: settings.openaiApiKey,
+      geminiApiKey: settings.geminiApiKey,
     },
   };
 
@@ -190,16 +200,19 @@ export async function importBackup(uri: string): Promise<void> {
   }
 
   await saveTranscriptSnapshot(bundle.transcripts);
-  if (bundle.profile) {
+  if (bundle.profile || bundle.keys) {
     const settings = await loadSettings();
     await saveSettings({
       ...settings,
-      profileName: bundle.profile.profileName,
-      whatsappName: bundle.profile.whatsappName,
+      profileName: bundle.profile?.profileName ?? settings.profileName,
+      whatsappName: bundle.profile?.whatsappName ?? settings.whatsappName,
       profileBirthDate:
-        typeof bundle.profile.profileBirthDate === 'string'
+        typeof bundle.profile?.profileBirthDate === 'string'
           ? bundle.profile.profileBirthDate
           : settings.profileBirthDate,
+      groqApiKey: bundle.keys?.groqApiKey?.trim() || settings.groqApiKey,
+      openaiApiKey: bundle.keys?.openaiApiKey?.trim() || settings.openaiApiKey,
+      geminiApiKey: bundle.keys?.geminiApiKey?.trim() || settings.geminiApiKey,
     });
   }
 }

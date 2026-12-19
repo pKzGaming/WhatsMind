@@ -29,9 +29,10 @@ import { spacing, useColors, useTheme, type Palette } from '../theme';
 import type { ProviderId } from '../types';
 import { CHANGELOG, findNewerRelease, formatVersion, installedVersion, type ReleaseInfo } from '../updates';
 
-const PROVIDERS: { id: ProviderId; label: string; hint?: MessageKey }[] = [
-  { id: 'groq', label: 'Groq', hint: 'common.standard' },
-  { id: 'openai', label: 'OpenAI' },
+const PROVIDERS: { id: ProviderId; label: MessageKey; hint?: MessageKey }[] = [
+  { id: 'gemini', label: 'settings.gemini', hint: 'settings.recommended' },
+  { id: 'groq', label: 'settings.groq' },
+  { id: 'openai', label: 'settings.openai' },
 ];
 
 const THEMES: { id: ThemeMode; label: MessageKey }[] = [
@@ -55,6 +56,7 @@ export function SettingsScreen() {
   const { reload } = useLibrary();
   const [groqApiKey, setGroqApiKey] = useState(settings.groqApiKey);
   const [openaiApiKey, setOpenaiApiKey] = useState(settings.openaiApiKey);
+  const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [provider, setProvider] = useState<ProviderId>(settings.provider);
   const [writingStyle, setWritingStyle] = useState(settings.writingStyle);
   const [profileName, setProfileName] = useState(settings.profileName);
@@ -63,6 +65,7 @@ export function SettingsScreen() {
   const [analyzingStyle, setAnalyzingStyle] = useState(false);
   const [showGroq, setShowGroq] = useState(false);
   const [showOpenai, setShowOpenai] = useState(false);
+  const [showGemini, setShowGemini] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +94,7 @@ export function SettingsScreen() {
       await saveSettings({
         groqApiKey,
         openaiApiKey,
+        geminiApiKey,
         provider,
         writingStyle,
         profileName,
@@ -115,6 +119,7 @@ export function SettingsScreen() {
       await saveSettings({
         groqApiKey,
         openaiApiKey,
+        geminiApiKey,
         provider,
         writingStyle: description,
         profileName,
@@ -192,6 +197,10 @@ export function SettingsScreen() {
       setProfileName(loaded.profileName);
       setWhatsappName(loaded.whatsappName);
       setProfileBirthDate(loaded.profileBirthDate);
+      setGroqApiKey(loaded.groqApiKey);
+      setOpenaiApiKey(loaded.openaiApiKey);
+      setGeminiApiKey(loaded.geminiApiKey);
+      setProvider(loaded.provider);
       await reload();
       setExtraMessage(t('settings.imported'));
     } catch (caught) {
@@ -243,8 +252,8 @@ export function SettingsScreen() {
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
                 >
-                  <Text style={[styles.segmentLabel, selected && styles.segmentLabelOn]}>
-                    {item.label}
+                  <Text style={[styles.segmentLabel, styles.providerLabel, selected && styles.segmentLabelOn]}>
+                    {t(item.label)}
                   </Text>
                   {item.hint ? (
                     <Text style={[styles.segmentHint, selected && styles.segmentLabelOn]}>
@@ -256,6 +265,18 @@ export function SettingsScreen() {
             })}
           </View>
 
+          <Field
+            label={t('settings.geminiKey')}
+            value={geminiApiKey}
+            placeholder="AIza..."
+            hidden={!showGemini}
+            onToggle={() => setShowGemini((value) => !value)}
+            onChange={(value) => {
+              setGeminiApiKey(value);
+              setSaved(false);
+            }}
+          />
+          <Text style={styles.geminiHint}>{t('settings.geminiHint')}</Text>
           <Field
             label={t('settings.groqKey')}
             value={groqApiKey}
@@ -313,6 +334,7 @@ export function SettingsScreen() {
                 ...settings,
                 groqApiKey,
                 openaiApiKey,
+                geminiApiKey,
                 provider,
                 writingStyle,
                 profileName,
@@ -341,6 +363,7 @@ export function SettingsScreen() {
                 ...settings,
                 groqApiKey,
                 openaiApiKey,
+                geminiApiKey,
                 provider,
                 writingStyle,
                 profileName,
@@ -375,6 +398,7 @@ export function SettingsScreen() {
                   ...settings,
                   groqApiKey,
                   openaiApiKey,
+                  geminiApiKey,
                   provider,
                   writingStyle,
                   profileName,
@@ -617,6 +641,16 @@ function makeStyles(colors: Palette) {
     color: colors.ink,
     fontSize: 16,
     fontWeight: '700',
+  },
+  providerLabel: {
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  geminiHint: {
+    marginTop: spacing.xs,
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 18,
   },
   segmentHint: {
     marginTop: 2,

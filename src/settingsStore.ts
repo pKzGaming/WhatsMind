@@ -7,6 +7,7 @@ import type { AppSettings, ProviderId } from './types';
 
 const GROQ_KEY = 'vtt_groq_api_key';
 const OPENAI_KEY = 'vtt_openai_api_key';
+const GEMINI_KEY = 'vtt_gemini_api_key';
 const PROVIDER_KEY = 'vtt_provider';
 const STYLE_KEY = 'whatsmind_writing_style';
 const PROFILE_NAME_KEY = 'whatsmind_profile_name';
@@ -18,6 +19,7 @@ const OUTPUT_LANGUAGE_KEY = 'whatsmind_output_language';
 export const defaultSettings: AppSettings = {
   groqApiKey: '',
   openaiApiKey: '',
+  geminiApiKey: '',
   provider: 'groq',
   writingStyle: '',
   profileName: '',
@@ -46,13 +48,15 @@ async function writeSecret(key: string, value: string): Promise<void> {
 }
 
 function normalizeProvider(value: string | null): ProviderId {
-  return value === 'openai' ? 'openai' : 'groq';
+  if (value === 'gemini' || value === 'openai') return value;
+  return 'groq';
 }
 
 export async function loadSettings(): Promise<AppSettings> {
-  const [groqApiKey, openaiApiKey, provider, writingStyle, profileName, whatsappName, profileBirthDate, audioLanguage, outputLanguage] = await Promise.all([
+  const [groqApiKey, openaiApiKey, geminiApiKey, provider, writingStyle, profileName, whatsappName, profileBirthDate, audioLanguage, outputLanguage] = await Promise.all([
     readSecret(GROQ_KEY),
     readSecret(OPENAI_KEY),
+    readSecret(GEMINI_KEY),
     SecureStore.getItemAsync(PROVIDER_KEY),
     AsyncStorage.getItem(STYLE_KEY),
     AsyncStorage.getItem(PROFILE_NAME_KEY),
@@ -65,6 +69,7 @@ export async function loadSettings(): Promise<AppSettings> {
   return {
     groqApiKey,
     openaiApiKey,
+    geminiApiKey,
     provider: normalizeProvider(provider),
     writingStyle: writingStyle ?? '',
     profileName: profileName ?? '',
@@ -79,6 +84,7 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
   const next: AppSettings = {
     groqApiKey: settings.groqApiKey.trim(),
     openaiApiKey: settings.openaiApiKey.trim(),
+    geminiApiKey: settings.geminiApiKey.trim(),
     provider: normalizeProvider(settings.provider),
     writingStyle: settings.writingStyle.trim(),
     profileName: settings.profileName.trim(),
@@ -91,6 +97,7 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
   await Promise.all([
     writeSecret(GROQ_KEY, next.groqApiKey),
     writeSecret(OPENAI_KEY, next.openaiApiKey),
+    writeSecret(GEMINI_KEY, next.geminiApiKey),
     SecureStore.setItemAsync(PROVIDER_KEY, next.provider),
     AsyncStorage.setItem(STYLE_KEY, next.writingStyle),
     AsyncStorage.setItem(PROFILE_NAME_KEY, next.profileName),

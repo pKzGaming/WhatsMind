@@ -1,8 +1,13 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
-import { activeLocale, tf } from './i18n';
-import { normalizeDetectedLanguage, type AudioLanguageSetting, type SpeechLanguageId } from './languages';
-import { cleanServerMessage, friendlyStatus, ProviderRequestError } from './providerError';
+import { activeLocale, languageName, tf } from './i18n';
+import {
+  normalizeDetectedLanguage,
+  type AudioLanguageSetting,
+  type OutputLanguageSetting,
+  type SpeechLanguageId,
+} from './languages';
+import { cleanServerMessage, errorFromResponse, friendlyStatus, ProviderRequestError } from './providerError';
 import type { ProviderId, UploadPart } from './types';
 
 export { ProviderRequestError };
@@ -82,9 +87,69 @@ function transcriptFromBody(body: string): { text: string; language: SpeechLangu
   return { text: trimmed, language: null };
 }
 
+export async function transcribeWithGemini(
+  file: UploadPart,
+  apiKey: string,
+  audioLanguage: AudioLanguageSetting,
+  outputLanguage: OutputLanguageSetting,
+): Promise<{ text: string; language: SpeechLanguageId | null }> {
+  let stagedUri = '';
+  try {
+    stagedUri = await stageAudio(file);
+    const extension = fileExtension(stagedUri);
+    const mimeType = MIME_BY_EXTENSION[extension] ?? file.mimeType ?? 'audio/mp4';
+    const data = await FileSystem.readAsStringAsync(stagedUri, { encoding: FileSystem.EncodingType.Base64 });
+    const locale = activeLocale();
+    const target =
+      outputLanguage !== 'original'
+        ? languageName(outputLanguage, locale)
+        : audioLanguage !== 'auto'
+          ? languageName(audioLanguage, locale)
+          : locale === 'en'
+            ? 'English'
+            : 'Deutsch';
+    const instruction =
+      locale === 'en'
+        ? `Transcribe this audio verbatim. Return only the spoken text, without an introduction. Write the transcript in ${target}.`
+        : `Transkribiere diese Audiodatei wortgetreu. Gib nur den gesprochenen Text zurück, ohne Einleitung. Schreibe das Transkript auf ${target}.`;
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: instruction }, { inlineData: { mimeType, data } }],
+            },
+          ],
+        }),
+      },
+    );
+    if (!response.ok) throw await errorFromResponse(response);
+    const body = (await response.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = (body.candidates?.[0]?.content?.parts ?? [])
+      .map((part) => part.text?.trim() ?? '')
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+    if (!text) throw new ProviderRequestError(tf('error.empty'), response.status);
+    return { text, language: null };
+  } catch (caught) {
+    if (caught instanceof ProviderRequestError) throw caught;
+    const detail = caught instanceof Error ? caught.message.trim() : '';
+    throw new ProviderRequestError(detail || tf('error.offline'), null);
+  } finally {
+    if (stagedUri) {
+      await FileSystem.deleteAsync(stagedUri, { idempotent: true }).catch(() => undefined);
+    }
+  }
+}
+
 export async function transcribeAudio(
   file: UploadPart,
-  provider: ProviderId,
+  provider: 'groq' | 'openai',
   apiKey: string,
   language: AudioLanguageSetting = 'auto',
 ): Promise<{ text: string; language: SpeechLanguageId | null }> {

@@ -41,6 +41,7 @@ import { tf, useI18n } from '../i18n';
 import { aiReplyLanguage, resolveChatLanguages, type ChatAudioLanguage, type ChatOutputLanguage } from '../languages';
 import { useLibrary } from '../LibraryContext';
 import { isContextLimitError, ProviderRequestError } from '../providerError';
+import { apiKeyForProvider } from '../providers';
 import { useSettings } from '../SettingsContext';
 import {
   createBackup,
@@ -223,10 +224,10 @@ export function ChatThreadScreen({
   }, [recorder]);
 
   function apiKeyFor(provider: ProviderId): string {
-    const key = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
+    const key = apiKeyForProvider(settings, provider);
     if (!key) {
       throw new Error(
-        provider === 'groq' ? t('thread.needGroq') : t('thread.needOpenai'),
+        provider === 'gemini' ? t('thread.needGemini') : provider === 'groq' ? t('thread.needGroq') : t('thread.needOpenai'),
       );
     }
     return key;
@@ -442,6 +443,7 @@ export function ChatThreadScreen({
           writingStyle: settings.writingStyle,
           useOwnStyle: myStyle,
           replyLanguage: aiReplyLanguage(languages.output, locale),
+          provider,
         }),
       }));
       const now = Date.now();
@@ -884,6 +886,7 @@ export function ChatThreadScreen({
             resolveChatLanguages(chat.memoAudioLanguage, chat.memoOutputLanguage, settings.audioLanguage, locale).output,
             locale,
           ),
+          provider,
         }),
       }));
       const next: ChatRecord = {

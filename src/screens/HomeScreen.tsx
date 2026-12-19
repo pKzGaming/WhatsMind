@@ -30,6 +30,7 @@ import {
 } from '../languages';
 import { useLibrary } from '../LibraryContext';
 import { ProviderRequestError } from '../providerError';
+import { apiKeyForProvider, providerLabel } from '../providers';
 import { useSettings } from '../SettingsContext';
 import { transcribeForDisplay } from '../speech';
 import { spacing, useColors, type Palette } from '../theme';
@@ -109,8 +110,8 @@ export function HomeScreen({
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const activeKey = settings.provider === 'groq' ? settings.groqApiKey : settings.openaiApiKey;
-  const providerLabel = settings.provider === 'groq' ? 'Groq' : 'OpenAI';
+  const activeKey = apiKeyForProvider(settings, settings.provider);
+  const activeProviderLabel = providerLabel(settings.provider);
 
   async function pickFile() {
     if (phaseRef.current === 'working') return;
@@ -170,12 +171,10 @@ export function HomeScreen({
     provider: ProviderId,
     resume?: { files: LocalAudio[]; index: number; parts: string[]; rawParts: string[] },
   ) {
-    const apiKey = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
+    const apiKey = apiKeyForProvider(settings, provider);
     if (!apiKey) {
       setError(
-        provider === 'groq'
-          ? t('thread.needGroq')
-          : t('thread.needOpenai'),
+        provider === 'gemini' ? t('thread.needGemini') : provider === 'groq' ? t('thread.needGroq') : t('thread.needOpenai'),
       );
       setPhase('idle');
       return;
@@ -288,12 +287,10 @@ export function HomeScreen({
     action: ReturnType<typeof quickActions>[number],
     provider: ProviderId,
   ) {
-    const apiKey = provider === 'groq' ? settings.groqApiKey.trim() : settings.openaiApiKey.trim();
+    const apiKey = apiKeyForProvider(settings, provider);
     if (!apiKey) {
       setError(
-        provider === 'groq'
-          ? t('thread.needGroq')
-          : t('thread.needOpenai'),
+        provider === 'gemini' ? t('thread.needGemini') : provider === 'groq' ? t('thread.needGroq') : t('thread.needOpenai'),
       );
       return;
     }
@@ -342,15 +339,15 @@ export function HomeScreen({
         <View style={styles.providerCard}>
           <Text style={styles.providerLabel}>{t('home.provider')}</Text>
           <Text style={styles.providerValue}>
-            {providerLabel}
-            {settings.provider === 'groq' ? ` · ${t('common.standard')}` : ''}
+            {activeProviderLabel}
+            {settings.provider === 'gemini' ? ` · ${t('settings.recommended')}` : ''}
           </Text>
         </View>
 
         {!activeKey ? (
           <View style={styles.warning}>
             <Text style={styles.warningText}>
-              {t('home.missingKey', { provider: providerLabel })}
+              {t('home.missingKey', { provider: activeProviderLabel })}
             </Text>
             <Pressable onPress={onOpenSettings} accessibilityRole="button">
               <Text style={styles.warningLink}>{t('home.addKey')}</Text>

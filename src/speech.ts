@@ -1,6 +1,8 @@
 import { proofreadTranscript } from './chatApi';
 import type { AudioLanguageSetting, OutputLanguageSetting } from './languages';
-import { transcribeAudio } from './transcribe';
+import { apiKeyForProvider, whisperRoute } from './providers';
+import { loadSettings } from './settingsStore';
+import { transcribeAudio, transcribeWithGemini } from './transcribe';
 import type { ProviderId, UploadPart } from './types';
 
 export async function transcribeForDisplay(options: {
@@ -11,15 +13,17 @@ export async function transcribeForDisplay(options: {
   outputLanguage: OutputLanguageSetting;
   personName?: string;
 }): Promise<{ text: string; raw: string }> {
-  const transcript = await transcribeAudio(
-    options.file,
-    options.provider,
-    options.apiKey,
-    options.audioLanguage,
-  );
+  const settings = await loadSettings();
+  const route = whisperRoute(settings, options.provider);
+  const transcript =
+    route.provider === 'gemini'
+      ? await transcribeWithGemini(options.file, route.apiKey, options.audioLanguage, options.outputLanguage)
+      : await transcribeAudio(options.file, route.provider, route.apiKey, options.audioLanguage);
+  const proofProvider = options.provider;
+  const proofKey = options.provider === 'gemini' ? apiKeyForProvider(settings, 'gemini') : options.apiKey;
   const text = await proofreadTranscript({
-    provider: options.provider,
-    apiKey: options.apiKey,
+    provider: proofProvider,
+    apiKey: proofKey,
     text: transcript.text,
     audioLanguage: options.audioLanguage,
     detected: transcript.language,

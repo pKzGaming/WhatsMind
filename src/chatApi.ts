@@ -42,6 +42,11 @@ const VISION_MODELS = {
   openai: 'gpt-4o-mini',
 } as const;
 
+const GROQ_FALLBACK_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_HISTORY_LIMIT = 12;
+const OLDER_IMAGE = '[Älteres Bild]';
+const GEMINI_MODEL = 'gemini-2.5-flash';
+
 type TextPart = { type: 'text'; text: string };
 type ImagePart = { type: 'image_url'; image_url: { url: string } };
 type ContentPart = TextPart | ImagePart;
@@ -567,6 +572,118 @@ function identityPrompt(
   return `Der Nutzer heißt ${name} und schreibt in WhatsApp unter dem Anzeigenamen '${whatsapp}'. Der Gesprächspartner im Chat ist ${partner}. ${birth} Unterscheide genau zwischen Aussagen und Spitznamen des Nutzers und denen des Gesprächspartners. Wenn der Nutzer den Gesprächspartner „Minou“ nennt, ist das ein Kosename für den Gesprächspartner und nicht umgekehrt. Fakten und Termine des Gesprächspartners gehören nicht zum Nutzer, und umgekehrt.`;
 }
 
+function replaceOlderImages(message: ApiMessage): ApiMessage {
+  if (typeof message.content === 'string') return message;
+  return {
+    role: message.role,
+    content: message.content.map((part) => (part.type === 'image_url' ? { type: 'text', text: OLDER_IMAGE } : part)),
+  };
+}
+
+function limitGroqMessages(messages: ApiMessage[]): ApiMessage[] {
+  const system = messages.filter((message) => message.role === 'system');
+  const rest = messages.filter((message) => message.role !== 'system');
+  if (!rest.length) return messages;
+  const current = rest[rest.length - 1];
+  const history = rest.slice(0, -1).slice(-GROQ_HISTORY_LIMIT).map(replaceOlderImages);
+  return [...system, ...history, current];
+}
+
+function geminiParts(content: ApiMessage['content']): { text?: string; inlineData?: { mimeType: string; data: string } }[] {
+  if (typeof content === 'string') return [{ text: content }];
+  const parts: { text?: string; inlineData?: { mimeType: string; data: string } }[] = [];
+  for (const part of content) {
+    if (part.type === 'text') {
+      parts.push({ text: part.text });
+      continue;
+    }
+    const match = /^data:([^;]+);base64,(.+)$/.exec(part.image_url.url);
+    if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+  }
+  return parts.length ? parts : [{ text: '' }];
+}
+
+async function completeGemini(options: {
+  apiKey: string;
+  messages: ApiMessage[];
+  temperature?: number;
+  maxTokens?: number;
+}): Promise<string> {
+  const system = options.messages
+    .filter((message) => message.role === 'system')
+    .map((message) => (typeof message.content === 'string' ? message.content : message.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n')))
+    .filter(Boolean)
+    .join('\n\n');
+  const contents = options.messages
+    .filter((message) => message.role !== 'system')
+    .map((message) => ({
+      role: message.role === 'assistant' ? 'model' : 'user',
+      parts: geminiParts(message.content),
+    }));
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(options.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+          contents,
+          generationConfig: {
+            ...(options.temperature == null ? {} : { temperature: options.temperature }),
+            ...(options.maxTokens == null ? {} : { maxOutputTokens: options.maxTokens }),
+          },
+        }),
+      },
+    );
+  } catch {
+    throw new ProviderRequestError(tf('error.offline'), null);
+  }
+  if (!response.ok) throw await errorFromResponse(response);
+  let data: { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  try {
+    data = (await response.json()) as typeof data;
+  } catch {
+    throw new ProviderRequestError(tf('error.unreadable'), response.status);
+  }
+  const text = (data.candidates?.[0]?.content?.parts ?? [])
+    .map((part) => part.text?.trim() ?? '')
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+  if (!text) throw new ProviderRequestError(tf('error.empty'), response.status);
+  return text;
+}
+
+async function postChatCompletions(options: {
+  provider: 'groq' | 'openai';
+  apiKey: string;
+  model: string;
+  messages: ApiMessage[];
+  temperature?: number;
+  maxTokens?: number;
+}): Promise<Response> {
+  try {
+    return await fetch(ENDPOINTS[options.provider], {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${options.apiKey}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: options.model,
+        messages: options.messages,
+        ...(options.temperature == null ? {} : { temperature: options.temperature }),
+        ...(options.maxTokens == null ? {} : { max_tokens: options.maxTokens }),
+      }),
+    });
+  } catch {
+    throw new ProviderRequestError(tf('error.offline'), null);
+  }
+}
+
 export async function completeChat(options: {
   provider: ProviderId;
   apiKey: string;
@@ -576,7 +693,6 @@ export async function completeChat(options: {
   partnerName?: string;
   maxTokens?: number;
 }): Promise<string> {
-  const model = options.vision ? VISION_MODELS[options.provider] : TEXT_MODELS[options.provider];
   const settings = await loadSettings().catch(() => null);
   const english = activeLocale() === 'en';
   const identity = identityPrompt(
@@ -586,31 +702,46 @@ export async function completeChat(options: {
     english,
     settings?.profileBirthDate ?? '',
   );
-  const messages: ApiMessage[] = [
+  let messages: ApiMessage[] = [
     { role: 'system', content: `${calendarPrompt(english)}\n\n${identity}` },
     ...options.messages,
   ];
-  let response: Response;
-  try {
-    response = await fetch(ENDPOINTS[options.provider], {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${options.apiKey}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        ...(options.temperature == null ? {} : { temperature: options.temperature }),
-        ...(options.maxTokens == null ? {} : { max_tokens: options.maxTokens }),
-      }),
+  if (options.provider === 'gemini') {
+    return completeGemini({
+      apiKey: options.apiKey,
+      messages,
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
     });
-  } catch {
-    throw new ProviderRequestError(
-      tf('error.offline'),
-      null,
+  }
+
+  if (options.provider === 'groq') messages = limitGroqMessages(messages);
+  const model = options.vision ? VISION_MODELS[options.provider] : TEXT_MODELS[options.provider];
+  let response = await postChatCompletions({
+    provider: options.provider,
+    apiKey: options.apiKey,
+    model,
+    messages,
+    temperature: options.temperature,
+    maxTokens: options.maxTokens,
+  });
+
+  if (!response.ok && options.provider === 'groq' && response.status === 429) {
+    const fallbackMessages = messages.map((message, index) =>
+      index === messages.length - 1 ? message : replaceOlderImages(message),
     );
+    const current = fallbackMessages[fallbackMessages.length - 1];
+    if (current && typeof current.content !== 'string') {
+      fallbackMessages[fallbackMessages.length - 1] = replaceOlderImages(current);
+    }
+    response = await postChatCompletions({
+      provider: 'groq',
+      apiKey: options.apiKey,
+      model: GROQ_FALLBACK_MODEL,
+      messages: fallbackMessages,
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
+    });
   }
 
   if (!response.ok) throw await errorFromResponse(response);
@@ -737,6 +868,7 @@ export function buildChatRequest(options: {
   writingStyle: string;
   useOwnStyle: boolean;
   replyLanguage?: SpeechLanguageId;
+  provider?: ProviderId;
 }): ApiMessage[] {
   const replyLanguage = options.replyLanguage ?? 'de';
   const english = replyLanguage !== 'de';
@@ -758,10 +890,21 @@ export function buildChatRequest(options: {
     },
   ];
 
-  for (const message of options.history) {
+  const history =
+    options.provider === 'groq'
+      ? options.history.filter((message) => message.role !== 'note').slice(-GROQ_HISTORY_LIMIT)
+      : options.history;
+  for (const message of history) {
     if (message.role === 'note') continue;
     let text = (message.role === 'assistant' ? stripCheckBlock(message.text) : message.text).trim();
-    if (message.role === 'user' && message.imageDescription) {
+    if (message.role === 'user' && messageImagePaths(message).length) {
+      text =
+        options.provider === 'groq'
+          ? `${text}\n\n${OLDER_IMAGE}`.trim()
+          : message.imageDescription
+            ? `${text}\n\n[${english ? 'Saved screenshot description' : 'Gespeicherte Beschreibung des Screenshots'}: ${stripCheckBlock(message.imageDescription)}]`.trim()
+            : text;
+    } else if (message.role === 'user' && message.imageDescription) {
       text = `${text}\n\n[${english ? 'Saved screenshot description' : 'Gespeicherte Beschreibung des Screenshots'}: ${stripCheckBlock(message.imageDescription)}]`.trim();
     }
     if (!text) continue;
